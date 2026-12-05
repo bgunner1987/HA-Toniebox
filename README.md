@@ -20,6 +20,11 @@
 </p>
 
 ---
+<p align="center">
+  <a href="https://buymeacoffee.com/git4sim">
+    <img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20Tonie%20Figur&emoji=&slug=git4sim&button_colour=5F7FFF&font_colour=ffffff&font_family=Poppins&outline_colour=000000&coffee_colour=FFDD00" alt="Buy me a Tonie Figur" />
+  </a>
+</p>
 
 > [!WARNING]
 > **Disclaimer — Please read before use / Bitte vor der Nutzung lesen**
@@ -43,7 +48,8 @@
 - 📻 Each **Toniebox** as its own device — shows the currently placed figure with name and cover
 - ▶️ **Full playback control on the Toniebox 2 (TNG)** — play/pause, next/previous chapter, jump to any chapter (browse), volume, and put to sleep — live via the Tonie Cloud's real-time channel
 - 🎚️ **Live "now playing"** — current chapter title, progress bar and play/pause state
-- ⏲️ **Sleep timer** — start a timer via the `toniebox.sleeptimer` action, with a `sleeptimer_active` binary sensor
+- ⏲️ **Sleep timer** — start a timer via the `toniebox.sleeptimer` action, with a `sleeptimer_active` binary sensor and the alarm that fires at the end of the timer
+- ⏰ **Weekday alarms** — manage the recurring bedtime schedules of the tonies app, with a `next_alarm` sensor and an on/off switch per schedule
 - 📊 **Sensors** for chapter count, total duration, firmware version, online status, battery level, active figure and figure ID
 - 🔘 **Buttons** to sort (title / filename / date), shuffle, clear and refresh
 - 🔀 **Shuffle** the chapter order on demand (`sort_chapters` with `sort_by: random`) or automatically **on swap** — a per-Creative-Tonie switch that reshuffles a Tonie once a different one replaces it on a box
@@ -54,11 +60,15 @@
 - 🌍 **Translations** for English, German, French, Spanish and Italian
 - 🔐 Keycloak OpenID Connect authentication — same credentials as the Toniebox app
 - 🛠️ Config Flow setup — **no YAML required**
-- 📦 HACS compatible
+- 📦 Available via the Home Assistant Marketplace / HACS
 
 ---
 
-## Installation via HACS
+## Installation via Marketplace / HACS
+
+**Home Assistant 2026.11 and newer** come with the built-in **Marketplace** (the successor of HACS): go to **Settings → Marketplace**, search for **Toniebox** and download. If it is not listed, add `https://github.com/git4sim/HA-Toniebox` as a custom repository of type **Integration**.
+
+**Home Assistant 2026.3 to 2026.10** with HACS installed:
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=git4sim&repository=HA-Toniebox&category=integration)
 
@@ -150,7 +160,9 @@ Each device appears under **Settings → Devices & Services → Toniebox** with 
 | `binary_sensor.<toniebox>_online` | Toniebox recently active (reachability) |
 | `binary_sensor.<toniebox>_led_active` | LED status |
 | `binary_sensor.<toniebox>_charging` | Currently charging — unknown when offline (TNG only) |
-| `binary_sensor.<toniebox>_sleeptimer_active` | Whether a sleep timer is running; `sleep_until` attribute shows when the box will sleep (TNG only) |
+| `binary_sensor.<toniebox>_sleeptimer_active` | Whether a sleep timer is running; `sleep_until` attribute shows when the box will sleep, `alarm` the armed alarm (TNG only) |
+| `sensor.<toniebox>_next_alarm` | Next wake-up of the enabled bedtime schedules; `schedule` attribute is the schedule it belongs to, `schedules` lists them all (TNG only) |
+| `switch.<toniebox>_<schedule>` | One per bedtime schedule, turns it on/off (TNG only) |
 | `select.<toniebox>_led_level` | LED brightness |
 | `select.<toniebox>_language` | Language setting |
 | `select.<toniebox>_tap_direction` | Tap direction |
@@ -244,6 +256,8 @@ data:
 
 Supported formats: `mp3`, `ogg`, `wav`, `flac`, `m4a`, `aac`, `opus`.
 
+This action can only be called by Home Assistant administrators (automations and scripts are allowed), because it reads a file from the host.
+
 ### `toniebox.rename_tonie` — Rename Tonie
 
 ```yaml
@@ -277,6 +291,49 @@ data:
 > Setting a timer has no immediate visible effect — the box keeps playing and
 > sleeps later. Watch `binary_sensor.<toniebox>_sleeptimer_active` (attribute
 > `sleep_until`) to confirm it is running.
+
+The alarm that fires at the end of the timer is part of the same command and has to be
+requested explicitly — without it the box only falls asleep and never wakes up on its own:
+
+```yaml
+service: toniebox.sleeptimer
+data:
+  entity_id: media_player.my_toniebox
+  minutes: 480            # maximum 1092, see below
+  one_time_alarm: true    # a one-time alarm has to be armed again every night
+  alarm:
+    tone: "alarmLoop1.opus"
+    volume: 100
+    morning_light: true
+```
+
+> The duration is stored as a 16-bit value in seconds on the box, so **1092 minutes** is
+> the maximum; a larger value wraps silently (1093 min is applied as 44 s). The alarm
+> fires when the timer ends, not at a fixed clock time — a fixed wake-up time means
+> arming a timer that ends at that time.
+
+### `toniebox.set_bedtime_schedule` / `toniebox.delete_bedtime_schedule` — Bedtime Schedules (TNG only)
+
+The recurring schedules from the tonies app. Without `schedule_id` a new one is created,
+with it only the given fields are changed:
+
+```yaml
+service: toniebox.set_bedtime_schedule
+data:
+  entity_id: media_player.my_toniebox
+  name: School days
+  sleep_time: "19:00"
+  wakeup_time: "06:40"
+  days: [monday, tuesday, wednesday, thursday, friday]
+  enabled: true
+  alarm_enabled: true
+  alarm_tone: "alarmLoop1.opus"
+  alarm_volume: 50
+  alarm_morning_light: false
+```
+
+> A schedule alone does **not** make the box ring — the alarm still has to be armed
+> each evening with `toniebox.sleeptimer` (see the weekday alarm example below).
 
 ### `toniebox.redeem_content_token` — Redeem Content Token
 
@@ -371,6 +428,38 @@ automation:
           sequence:
             - action: toniebox.sleeptimer
               data: { entity_id: media_player.toniebox, minutes: 0 }
+```
+
+### Weekday alarm from a bedtime schedule (TNG)
+
+The box only accepts the alarm while it is online, so arm it each evening when it
+comes online, using the next wake-up from the `next_alarm` sensor:
+
+```yaml
+automation:
+  alias: Toniebox - arm alarm
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.toniebox_online
+      from: "off"
+      to: "on"
+  conditions:
+    - "{{ states('sensor.toniebox_next_alarm') not in ['unknown', 'unavailable'] }}"
+  actions:
+    - delay: "00:00:30"   # the box ignores commands right after coming online
+    - variables:
+        s: "{{ state_attr('sensor.toniebox_next_alarm', 'schedule') }}"
+    - action: toniebox.sleeptimer
+      data:
+        entity_id: media_player.toniebox
+        minutes: >
+          {{ ((as_datetime(states('sensor.toniebox_next_alarm')) - now())
+              .total_seconds() / 60) | round(0, 'ceil') | int }}
+        one_time_alarm: true
+        alarm:
+          tone: "{{ s.alarmTone }}"
+          volume: "{{ s.alarmVolume }}"
+          morning_light: "{{ s.alarmMorningLight }}"
 ```
 
 ### Volume 100% during the day, reduced to 50% at night
@@ -503,7 +592,8 @@ That means: it works — but **edge cases may occur**. PRs, bug reports and impr
 - 📻 Jede **Toniebox** als eigenes Gerät — zeigt die aktuell aufgelegte Figur mit Name und Cover
 - ▶️ **Volle Wiedergabesteuerung bei der Toniebox 2 (TNG)** — Play/Pause, Kapitel vor/zurück, zu beliebigem Kapitel springen (Browse), Lautstärke und Schlafenlegen — live über den Echtzeit-Kanal der Tonie Cloud
 - 🎚️ **Live „Now Playing"** — aktueller Kapiteltitel, Fortschrittsbalken und Play/Pause-Status
-- ⏲️ **Schlaftimer** — per Action `toniebox.sleeptimer` starten, mit Binary-Sensor `sleeptimer_active`
+- ⏲️ **Schlaftimer** — per Action `toniebox.sleeptimer` starten, mit Binary-Sensor `sleeptimer_active` und dem Wecker, der am Ende des Timers losgeht
+- ⏰ **Wecker an Wochentagen** — die wiederkehrenden Schlafenszeiten der tonies-App verwalten, mit Sensor `nachster_wecker` und einem Schalter pro Zeitplan
 - 📊 **Sensoren** für Kapitelanzahl, Gesamtdauer, Firmware-Version, Online-Status, Batteriestand, aktive Figur und Figur-ID
 - 🔘 **Buttons** zum Sortieren (Titel / Dateiname / Datum), Mischen, Leeren und Aktualisieren
 - 🔀 **Mischen** der Kapitelreihenfolge auf Wunsch (`sort_chapters` mit `sort_by: random`) oder automatisch **beim Wechsel** — ein Schalter pro Creative Tonie, der einen Tonie neu mischt, sobald er auf einer Box durch einen anderen ersetzt wird
@@ -514,11 +604,15 @@ That means: it works — but **edge cases may occur**. PRs, bug reports and impr
 - 🌍 **Übersetzungen** für Deutsch, Englisch, Französisch, Spanisch und Italienisch
 - 🔐 Keycloak OpenID Connect Authentifizierung — selbe Zugangsdaten wie die Toniebox App
 - 🛠️ Config Flow Setup — **kein YAML erforderlich**
-- 📦 HACS-kompatibel
+- 📦 Installierbar über den Home Assistant Marketplace / HACS
 
 ---
 
-## Installation via HACS
+## Installation über Marketplace / HACS
+
+**Ab Home Assistant 2026.11** ist der **Marketplace** (Nachfolger von HACS) eingebaut: **Einstellungen → Marketplace** öffnen, nach **Toniebox** suchen und herunterladen. Falls die Integration nicht gelistet ist, `https://github.com/git4sim/HA-Toniebox` als benutzerdefiniertes Repository vom Typ **Integration** hinzufügen.
+
+**Home Assistant 2026.3 bis 2026.10** mit installiertem HACS:
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=git4sim&repository=HA-Toniebox&category=integration)
 
@@ -610,7 +704,9 @@ Jedes Gerät erscheint unter **Einstellungen → Geräte & Dienste → Toniebox*
 | `binary_sensor.<toniebox>_online` | Toniebox zuletzt aktiv (Erreichbarkeit) |
 | `binary_sensor.<toniebox>_led_aktiv` | LED-Status |
 | `binary_sensor.<toniebox>_wird_geladen` | Wird gerade geladen — Unbekannt wenn offline (nur TNG) |
-| `binary_sensor.<toniebox>_schlaftimer_aktiv` | Ob ein Schlaftimer läuft; Attribut `sleep_until` zeigt die Einschlaf-Uhrzeit (nur TNG) |
+| `binary_sensor.<toniebox>_schlaftimer_aktiv` | Ob ein Schlaftimer läuft; Attribut `sleep_until` zeigt die Einschlaf-Uhrzeit, `alarm` den gestellten Wecker (nur TNG) |
+| `sensor.<toniebox>_nachster_wecker` | Nächste Weckzeit der aktiven Schlafenszeiten; Attribut `schedule` ist der zugehörige Zeitplan, `schedules` listet alle (nur TNG) |
+| `switch.<toniebox>_<zeitplan>` | Einer pro Schlafenszeit, schaltet sie ein/aus (nur TNG) |
 | `select.<toniebox>_led_level` | LED-Helligkeit |
 | `select.<toniebox>_sprache` | Spracheinstellung |
 | `select.<toniebox>_tap_richtung` | Tipp-Richtung |
@@ -704,6 +800,8 @@ data:
 
 Unterstützte Formate: `mp3`, `ogg`, `wav`, `flac`, `m4a`, `aac`, `opus`.
 
+Diese Action dürfen nur Home-Assistant-Administratoren aufrufen (Automationen und Skripte funktionieren weiterhin), da sie eine Datei vom Host liest.
+
 ### `toniebox.rename_tonie` — Tonie umbenennen
 
 ```yaml
@@ -737,6 +835,49 @@ data:
 > Das Setzen eines Timers hat keinen sofort sichtbaren Effekt — die Box spielt
 > weiter und schläft erst später ein. Zur Kontrolle
 > `binary_sensor.<toniebox>_schlaftimer_aktiv` (Attribut `sleep_until`) beobachten.
+
+Der Wecker, der am Ende des Timers losgeht, ist Teil desselben Befehls und muss
+explizit gesetzt werden — ohne ihn schläft die Box ein und wacht nie von selbst auf:
+
+```yaml
+service: toniebox.sleeptimer
+data:
+  entity_id: media_player.meine_toniebox
+  minutes: 480            # maximal 1092, siehe unten
+  one_time_alarm: true    # ein Einmal-Wecker muss jeden Tag neu gesetzt werden
+  alarm:
+    tone: "alarmLoop1.opus"
+    volume: 100
+    morning_light: true
+```
+
+> Die Dauer wird auf der Box als 16-Bit-Wert in Sekunden gespeichert, daher ist
+> **1092 Minuten** das Maximum; größere Werte laufen still um (1093 min werden als
+> 44 s angewandt). Der Wecker fällt am Ende des Timers, nicht zu einer festen Uhrzeit —
+> eine feste Aufstehzeit heißt, den Timer so zu setzen, dass er zu dieser Zeit endet.
+
+### `toniebox.set_bedtime_schedule` / `toniebox.delete_bedtime_schedule` — Schlafenszeiten (nur TNG)
+
+Die wiederkehrenden Zeitpläne aus der tonies-App. Ohne `schedule_id` wird ein neuer
+angelegt, mit `schedule_id` werden nur die angegebenen Felder geändert:
+
+```yaml
+service: toniebox.set_bedtime_schedule
+data:
+  entity_id: media_player.meine_toniebox
+  name: Schultage
+  sleep_time: "19:00"
+  wakeup_time: "06:40"
+  days: [monday, tuesday, wednesday, thursday, friday]
+  enabled: true
+  alarm_enabled: true
+  alarm_tone: "alarmLoop1.opus"
+  alarm_volume: 50
+  alarm_morning_light: false
+```
+
+> Ein Zeitplan allein lässt die Box **nicht** klingeln — der Wecker muss trotzdem jeden
+> Abend mit `toniebox.sleeptimer` gestellt werden (siehe Wecker-Beispiel unten).
 
 ### `toniebox.redeem_content_token` — Content Token einlösen
 
@@ -832,6 +973,38 @@ automation:
           sequence:
             - action: toniebox.sleeptimer
               data: { entity_id: media_player.toniebox, minutes: 0 }
+```
+
+### Wecker an Wochentagen aus einer Schlafenszeit (TNG)
+
+Die Box nimmt den Wecker nur an, solange sie online ist — also jeden Abend beim
+Online-Gehen stellen, mit der nächsten Weckzeit aus dem Sensor `nachster_wecker`:
+
+```yaml
+automation:
+  alias: Toniebox - Wecker stellen
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.toniebox_online
+      from: "off"
+      to: "on"
+  conditions:
+    - "{{ states('sensor.toniebox_nachster_wecker') not in ['unknown', 'unavailable'] }}"
+  actions:
+    - delay: "00:00:30"   # direkt nach dem Online-Gehen ignoriert die Box Befehle
+    - variables:
+        s: "{{ state_attr('sensor.toniebox_nachster_wecker', 'schedule') }}"
+    - action: toniebox.sleeptimer
+      data:
+        entity_id: media_player.toniebox
+        minutes: >
+          {{ ((as_datetime(states('sensor.toniebox_nachster_wecker')) - now())
+              .total_seconds() / 60) | round(0, 'ceil') | int }}
+        one_time_alarm: true
+        alarm:
+          tone: "{{ s.alarmTone }}"
+          volume: "{{ s.alarmVolume }}"
+          morning_light: "{{ s.alarmMorningLight }}"
 ```
 
 ### Lautstärke tagsüber 100 %, nachts auf 50 % reduzieren

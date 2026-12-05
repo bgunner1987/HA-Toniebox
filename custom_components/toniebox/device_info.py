@@ -18,26 +18,42 @@ from homeassistant.helpers import device_registry as dr
 from .const import DOMAIN
 
 
-def _via_device_info(coordinator, parent_info: dict) -> dict:
-    """Link to the parent in this config entry, creating it if necessary.
+def _via_device_id(coordinator, parent_identifier: str) -> dict:
+    """Resolve a parent device's via-device kwarg for DeviceInfo.
 
-    Entity platforms start independently, so the parent's entities may not have
-    registered their device yet. Resolve/create the parent synchronously before
-    returning its registry ID; this also handles newly discovered households.
+    HA 2026.9 deprecated DeviceInfo's "via_device" (an identifiers tuple,
+    resolved for us) in favor of "via_device_id" (the parent's actual
+    DeviceEntry.id, which we must resolve ourselves); via_device is removed
+    in 2027.8.0. async_get_device_by_identifier only exists on 2026.8+, so
+    fall back to the old key on older HA.
     """
-    registry = dr.async_get(coordinator.hass)
-    identifier = next(iter(parent_info["identifiers"]))
-    if not hasattr(registry, "async_get_device_by_identifier"):
-        # Home Assistant versions before the config-entry-scoped registry API.
-        return {"via_device": identifier}
-
-    entry_id = coordinator.entry.entry_id
-    parent = registry.async_get_device_by_identifier(identifier, entry_id)
-    if parent is None:
-        parent = registry.async_get_or_create(
-            config_entry_id=entry_id, **parent_info
+    dev_reg = dr.async_get(coordinator.hass)
+    if hasattr(dev_reg, "async_get_device_by_identifier"):
+        parent = dev_reg.async_get_device_by_identifier(
+            (DOMAIN, parent_identifier), coordinator.entry.entry_id
         )
-    return {"via_device_id": parent.id}
+        return {"via_device_id": parent.id} if parent else {}
+    return {"via_device": (DOMAIN, parent_identifier)}
+
+
+def forget_removed_ids(
+    coordinator, known: set[tuple[str, str]], category: str, prefix: str
+) -> None:
+    """Drop (hh_id, item_id) keys whose item and device are both gone.
+
+    Platforms remember which dynamic Content Tonies / Discs they already
+    created entities for. Once such a device was removed (automatically or by
+    the user), the key must be forgotten so the entities are re-created if the
+    Tonie is ever added to the household again.
+    """
+    households = coordinator.data.get("households", {})
+    dev_reg = dr.async_get(coordinator.hass)
+    for key in list(known):
+        hh_id, item_id = key
+        if item_id in households.get(hh_id, {}).get(category, {}):
+            continue
+        if dev_reg.async_get_device(identifiers={(DOMAIN, f"{prefix}{item_id}")}) is None:
+            known.discard(key)
 
 
 def household_device_info(coordinator, hh_id: str) -> dict:
@@ -73,7 +89,7 @@ def toniebox_device_info(coordinator, hh_id: str, tb_id: str) -> dict:
         "model": "Toniebox",
         "serial_number": tb_id,
         "sw_version": sw_version,
-        **_via_device_info(coordinator, household_device_info(coordinator, hh_id)),
+        **_via_device_id(coordinator, f"hh_{hh_id}"),
     }
     if mac:
         info["connections"] = {(dr.CONNECTION_NETWORK_MAC, mac.lower())}
@@ -93,7 +109,7 @@ def headphones_device_info(coordinator, hh_id: str, tb_id: str) -> dict:
         "name": f"{tb_name} Headphones",
         "manufacturer": "Boxine GmbH",
         "model": "Tonie Headphones",
-        **_via_device_info(coordinator, toniebox_device_info(coordinator, hh_id, tb_id)),
+        **_via_device_id(coordinator, f"tb_{tb_id}"),
     }
 
 
@@ -109,7 +125,7 @@ def creative_tonie_device_info(coordinator, hh_id: str, t_id: str) -> dict:
         "name": tonie.get("name", "Creative Tonie"),
         "manufacturer": "Boxine GmbH",
         "model": "Creative Tonie",
-        **_via_device_info(coordinator, household_device_info(coordinator, hh_id)),
+        **_via_device_id(coordinator, f"hh_{hh_id}"),
     }
 
 
@@ -125,7 +141,7 @@ def disc_device_info(coordinator, hh_id: str, disc_id: str) -> dict:
         "name": disc.get("name", "Content Disc"),
         "manufacturer": "Boxine GmbH",
         "model": "Content Disc",
-        **_via_device_info(coordinator, household_device_info(coordinator, hh_id)),
+        **_via_device_id(coordinator, f"hh_{hh_id}"),
     }
 
 
@@ -141,5 +157,5 @@ def content_tonie_device_info(coordinator, hh_id: str, ct_id: str) -> dict:
         "name": ct.get("name", "Content Tonie"),
         "manufacturer": "Boxine GmbH",
         "model": "Content Tonie",
-        **_via_device_info(coordinator, household_device_info(coordinator, hh_id)),
+        **_via_device_id(coordinator, f"hh_{hh_id}"),
     }

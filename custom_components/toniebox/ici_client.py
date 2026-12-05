@@ -25,6 +25,7 @@ from .const import (
     ICI_TOPIC_PLAYBACK,
     ICI_TOPIC_SETTINGS,
     ICI_TOPIC_VOLUME,
+    is_tng_box,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +42,12 @@ _SUBSCRIBE_TOPICS = [
 ]
 
 
+def _stop_client(client: mqtt.Client) -> None:
+    """Disconnect a paho client and stop its network thread (blocking)."""
+    client.disconnect()
+    client.loop_stop()
+
+
 class TonieboxIciClient:
     """MQTT v5 client for ICI real-time push data."""
 
@@ -52,18 +59,16 @@ class TonieboxIciClient:
     ) -> None:
         self._on_message_callback = on_message_callback
         self._loop = loop
-        # Kept as the public ``on_auth_failed`` argument for compatibility, but
-        # also used when a disconnect requires a fresh token before reconnecting.
-        self._on_token_refresh_needed = on_auth_failed
+        self._on_auth_failed = on_auth_failed
         self._client: mqtt.Client | None = None
         self._connected = False
         self._boxes: list[dict] = []
         self._user_uuid: str | None = None
         self._last_token: str | None = None
         self._auth_failed = False
-        self._token_refresh_pending = False
-        self._lifecycle_lock = asyncio.Lock()
-        self._lifecycle_generation = 0
+        # Auth rejections since the last successful CONNECT. The first one is
+        # usually just the expired token paho auto-reconnected with.
+        self._auth_failures = 0
 
     @property
     def connected(self) -> bool:
@@ -77,167 +82,89 @@ class TonieboxIciClient:
         boxes: list[dict],
     ) -> None:
         """Connect to ICI broker and subscribe to topics for all TNG boxes."""
-        generation = self._invalidate_lifecycle()
-        tng_boxes = [b for b in boxes if b.get("generation") == "tng"]
+        self._user_uuid = user_uuid
+        self._last_token = access_token
+        self._boxes = [b for b in boxes if is_tng_box(b)]
 
-        if not tng_boxes:
+        if self._client is not None:
+            await self.disconnect()
+
+        if not self._boxes:
             _LOGGER.debug("No TNG Tonieboxes found, skipping ICI connection")
-            await self._disconnect_generation(generation, "no TNG Tonieboxes")
             return
 
         if not self._loop:
             self._loop = asyncio.get_running_loop()
 
-        await self._connect_generation(
-            generation, user_uuid, access_token, tng_boxes, "connect requested"
-        )
+        random_id = str(uuid_lib.uuid4())
+        client_id = f"{user_uuid}_ha_toniebox_{random_id}"
 
-    async def _connect_generation(
-        self,
-        generation: int,
-        user_uuid: str,
-        access_token: str,
-        boxes: list[dict],
-        reason: str,
-    ) -> None:
-        """Replace the MQTT client if this lifecycle request is still current."""
-        async with self._lifecycle_lock:
-            if generation != self._lifecycle_generation:
-                _LOGGER.debug("ICI MQTT %s was superseded before setup", reason)
-                return
+        def _setup_and_connect():
+            """Set up MQTT client (blocking TLS calls) and connect.
 
-            self._user_uuid = user_uuid
-            self._last_token = access_token
-            self._boxes = boxes
-            old_client = self._detach_client()
-            if old_client:
-                await self._stop_client(old_client)
-
-            random_id = str(uuid_lib.uuid4())
-            client_id = f"{user_uuid}_ha_toniebox_{random_id}"
-
-            def _setup_and_connect():
-                """Set up and return an MQTT client without publishing it."""
-                client = mqtt.Client(
-                    callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-                    client_id=client_id,
-                    transport="websockets",
-                    protocol=mqtt.MQTTv5,
-                )
-                client.ws_set_options(path="/")
-                # tls_set() never accepts an ssl_context kwarg in any paho-mqtt
-                # version — tls_set_context() is the correct API for supplying a
-                # pre-built ssl.SSLContext (here from create_default_context()
-                # for full cert verification).
-                client.tls_set_context(ssl.create_default_context())
-                client.username_pw_set(username=user_uuid, password=access_token)
-                client.reconnect_delay_set(min_delay=5, max_delay=120)
-                client.on_connect = self._on_connect
-                client.on_message = self._on_message
-                client.on_disconnect = self._on_disconnect
-                client.connect_async(ICI_HOST, ICI_PORT, keepalive=60)
-                return client
-
-            try:
-                client = await self._loop.run_in_executor(None, _setup_and_connect)
-            except Exception:
-                if generation == self._lifecycle_generation:
-                    _LOGGER.warning("Failed to set up ICI broker connection", exc_info=True)
-                else:
-                    _LOGGER.debug("Superseded ICI MQTT setup failed", exc_info=True)
-                return
-
-            if generation != self._lifecycle_generation:
-                _LOGGER.debug("Discarding superseded ICI MQTT client after setup")
-                await self._stop_client(client)
-                return
-
-            self._client = client
-            try:
-                client.loop_start()
-            except Exception:
-                if self._client is client:
-                    self._detach_client()
-                await self._stop_client(client)
-                _LOGGER.warning("Failed to start ICI MQTT network loop", exc_info=True)
-                return
-
-            _LOGGER.debug(
-                "ICI MQTT connection initiated for %d TNG boxes (%s)",
-                len(boxes),
-                reason,
+            Builds the client on a local variable and only publishes it to
+            self._client once fully configured, so a concurrent connect/
+            reconnect for this instance can't observe (or race on) a
+            partially-configured client via the shared attribute.
+            """
+            client = mqtt.Client(
+                callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+                client_id=client_id,
+                transport="websockets",
+                protocol=mqtt.MQTTv5,
             )
+            client.ws_set_options(path="/")
+            # tls_set() never accepts an ssl_context kwarg in any paho-mqtt
+            # version — tls_set_context() is the correct API for supplying a
+            # pre-built ssl.SSLContext (here from create_default_context()
+            # for full cert verification).
+            client.tls_set_context(ssl.create_default_context())
+            client.username_pw_set(username=user_uuid, password=access_token)
+            client.reconnect_delay_set(min_delay=5, max_delay=120)
+            client.on_connect = self._on_connect
+            client.on_message = self._on_message
+            client.on_disconnect = self._on_disconnect
+            client.connect_async(ICI_HOST, ICI_PORT, keepalive=60)
+            return client
+
+        try:
+            client = await self._loop.run_in_executor(None, _setup_and_connect)
+            # Use the local reference: paho callbacks or disconnect() may reset
+            # self._client to None at any time.
+            self._client = client
+            client.loop_start()
+            _LOGGER.debug("ICI MQTT connection initiated for %d TNG boxes", len(self._boxes))
+        except Exception:
+            _LOGGER.warning("Failed to connect to ICI broker", exc_info=True)
 
     async def disconnect(self) -> None:
         """Disconnect from ICI broker."""
-        generation = self._invalidate_lifecycle()
-        await self._disconnect_generation(generation, "disconnect requested")
-
-    async def _disconnect_generation(self, generation: int, reason: str) -> None:
-        """Stop the current client for a non-superseded lifecycle request."""
-        async with self._lifecycle_lock:
-            if generation != self._lifecycle_generation:
-                _LOGGER.debug("ICI MQTT %s was superseded", reason)
-                return
-            client = self._detach_client()
-            if client:
-                _LOGGER.debug("Stopping ICI MQTT client (%s)", reason)
-                await self._stop_client(client)
-
-    def _detach_client(self) -> mqtt.Client | None:
-        """Detach the current client; called only from the event loop."""
-        client = self._client
-        self._client = None
+        client, self._client = self._client, None
         self._connected = False
-        return client
-
-    async def _stop_client(self, client: mqtt.Client) -> None:
-        """Stop one concrete client without consulting mutable lifecycle state."""
-        def _stop() -> None:
+        if client:
+            # loop_stop() joins paho's network thread and blocks until it
+            # exits, so run the teardown in the executor like connect does.
+            loop = self._loop or asyncio.get_running_loop()
             try:
-                client.disconnect()
+                await loop.run_in_executor(None, _stop_client, client)
             except Exception:
-                _LOGGER.debug("Error disconnecting ICI MQTT client", exc_info=True)
-            try:
-                client.loop_stop()
-            except Exception:
-                _LOGGER.debug("Error stopping ICI MQTT network loop", exc_info=True)
+                _LOGGER.debug("Error during ICI disconnect", exc_info=True)
 
-        await self._loop.run_in_executor(None, _stop)
+    async def _handle_auth_failure(self, refresh: bool) -> None:
+        """Clean up after an MQTT auth failure and optionally ask for a fresh token.
 
-    async def _handle_auth_failure(self, client: mqtt.Client) -> None:
-        """Clean up after an MQTT auth failure and ask for a fresh token now.
-
-        Without this, ICI would sit idle until the next REST poll cycle
-        (up to UPDATE_INTERVAL_MINUTES) happened to refresh the token.
+        Without the refresh, ICI would sit idle until the next scheduled token
+        refresh. It is skipped when a freshly refreshed token was rejected too,
+        so a broker that keeps rejecting us can't drive a tight refresh loop.
         """
-        if client is not self._client:
-            _LOGGER.debug("Ignoring authentication failure from superseded ICI client")
-            return
-        self._auth_failed = True
-        generation = self._invalidate_lifecycle()
-        await self._disconnect_generation(generation, "authentication failed")
-        await self._request_token_refresh("authentication failure")
-
-    async def _request_token_refresh(self, reason: str) -> None:
-        """Request one token refresh and let the token listener reconnect."""
-        if self._token_refresh_pending:
-            _LOGGER.debug("ICI token refresh already pending (%s)", reason)
-            return
-        if not self._on_token_refresh_needed:
-            _LOGGER.debug("ICI token refresh requested but no callback is configured")
-            return
-
-        self._token_refresh_pending = True
-        _LOGGER.debug("ICI requesting a fresh access token (%s)", reason)
-        try:
-            result = self._on_token_refresh_needed()
-            if result is not None:
-                await result
-        except Exception:
-            _LOGGER.debug("ICI token refresh callback raised", exc_info=True)
-        finally:
-            self._token_refresh_pending = False
+        await self.disconnect()
+        if refresh and self._on_auth_failed:
+            try:
+                result = self._on_auth_failed()
+                if result is not None:
+                    await result
+            except Exception:
+                _LOGGER.debug("ICI on_auth_failed callback raised", exc_info=True)
 
     def publish_command(self, mac: str, command_type: str, payload: dict[str, Any]) -> bool:
         """Publish an app-control command to a Toniebox (QoS 1).
@@ -264,35 +191,18 @@ class TonieboxIciClient:
         """Reconnect with a new access token."""
         if not self._user_uuid or not self._boxes:
             return
-        generation = self._invalidate_lifecycle()
-        await self._connect_generation(
-            generation,
-            self._user_uuid,
-            new_token,
-            self._boxes,
-            "reconnect requested",
-        )
+        await self.disconnect()
+        await self.connect(self._user_uuid, new_token, self._boxes)
 
     def on_token_refreshed(self, new_token: str) -> None:
         """Called by TonieCloudClient when the token is refreshed."""
         if not self._user_uuid or not self._loop:
             return
-        asyncio.run_coroutine_threadsafe(
-            self._resume_after_token_refresh(new_token), self._loop
-        )
-
-    async def _resume_after_token_refresh(self, new_token: str) -> None:
-        """Resume ICI on the event loop after authentication refresh."""
-        self._token_refresh_pending = False
+        # Update _last_token immediately so any in-flight _on_disconnect reconnect
+        # uses the fresh token rather than the expired one.
         self._last_token = new_token
         self._auth_failed = False
-        _LOGGER.debug("ICI access token refreshed; requesting a new connection")
-        await self.reconnect(new_token)
-
-    def _invalidate_lifecycle(self) -> int:
-        """Invalidate older in-flight lifecycle work on the event loop."""
-        self._lifecycle_generation += 1
-        return self._lifecycle_generation
+        asyncio.run_coroutine_threadsafe(self.reconnect(new_token), self._loop)
 
     # ── paho-mqtt callbacks (called from network thread) ──────────────────────
 
@@ -305,71 +215,52 @@ class TonieboxIciClient:
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         rc_str = str(reason_code)
-        if rc_str in self._AUTH_FAILURE_CODES:
-            # This client-local marker is safe to set in the paho thread and lets
-            # an immediately following on_disconnect suppress an old-token retry.
-            client._ici_auth_failed = True
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self._handle_connect_result(client, rc_str), self._loop
-            )
-        if rc_str in self._AUTH_FAILURE_CODES:
-            try:
-                client.disconnect()
-            except Exception:
-                _LOGGER.debug(
-                    "Error suspending ICI MQTT after authentication failure",
-                    exc_info=True,
-                )
-
-    async def _handle_connect_result(self, client: mqtt.Client, rc_str: str) -> None:
-        """Apply a paho connect callback on the asyncio event loop."""
-        if client is not self._client:
-            _LOGGER.debug("Ignoring connect result from superseded ICI client")
-            return
         if rc_str == "Success":
             self._connected = True
             self._auth_failed = False
+            self._auth_failures = 0
             _LOGGER.info("ICI MQTT connected")
             self._subscribe_all(client)
         elif rc_str in self._AUTH_FAILURE_CODES:
+            self._connected = False
             if not self._auth_failed:
-                _LOGGER.warning(
-                    "ICI MQTT authentication failed (%s). "
-                    "Reconnection suspended until the access token is refreshed.",
-                    rc_str,
-                )
-                await self._handle_auth_failure(client)
+                self._auth_failed = True
+                self._auth_failures += 1
+                first = self._auth_failures == 1
+                if first:
+                    _LOGGER.debug(
+                        "ICI MQTT token rejected (%s), most likely expired. "
+                        "Refreshing the access token and reconnecting.",
+                        rc_str,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "ICI MQTT authentication failed (%s) even after a token "
+                        "refresh. Reconnection suspended until the next token refresh.",
+                        rc_str,
+                    )
+                # Synchronously tell paho to stop retrying — calling disconnect()
+                # from within _on_connect is safe and prevents further attempts
+                # before the async cleanup below has a chance to run.
+                client.disconnect()
+                if self._loop:
+                    asyncio.run_coroutine_threadsafe(
+                        self._handle_auth_failure(refresh=first), self._loop
+                    )
         else:
             self._connected = False
             _LOGGER.warning("ICI MQTT connection failed: %s", rc_str)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
-        if self._loop:
-            asyncio.run_coroutine_threadsafe(
-                self._handle_disconnect_result(client, reason_code), self._loop
-            )
-
-    async def _handle_disconnect_result(
-        self, client: mqtt.Client, reason_code: Any
-    ) -> None:
-        """Apply a paho disconnect callback on the asyncio event loop."""
-        if client is not self._client:
-            _LOGGER.debug("Ignoring disconnect from superseded ICI client")
-            return
         self._connected = False
         _LOGGER.debug("ICI MQTT disconnected: %s", reason_code)
-        if self._auth_failed or getattr(client, "_ici_auth_failed", False):
-            _LOGGER.debug("ICI MQTT waiting for a refreshed access token")
+        # Don't reconnect on auth failure — wait for on_token_refreshed() to resume.
+        if self._auth_failed:
             return
-        generation = self._invalidate_lifecycle()
-        await self._disconnect_generation(
-            generation, "waiting for refreshed access token"
-        )
-        _LOGGER.debug(
-            "ICI MQTT requesting token refresh after unexpected disconnect"
-        )
-        await self._request_token_refresh("unexpected disconnect")
+        # Schedule reconnect unless we intentionally disconnected (client set to None)
+        if self._client and self._loop and self._last_token:
+            _LOGGER.debug("ICI MQTT scheduling reconnect after unexpected disconnect")
+            asyncio.run_coroutine_threadsafe(self.reconnect(self._last_token), self._loop)
 
     def _on_message(self, client, userdata, msg):
         topic = msg.topic
@@ -396,9 +287,9 @@ class TonieboxIciClient:
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 
-    def _subscribe_all(self, client: mqtt.Client) -> None:
+    def _subscribe_all(self, client: mqtt.Client | None) -> None:
         """Subscribe to all relevant topics for all TNG boxes."""
-        if client is not self._client:
+        if client is None:
             return
         for box in self._boxes:
             mac = box.get("macAddress") or box.get("mac_address", "")

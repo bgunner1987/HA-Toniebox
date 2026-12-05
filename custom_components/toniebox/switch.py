@@ -9,9 +9,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, is_tng_box
 from .content_tonie import ContentTonieLockSwitch, DiscLockSwitch
-from .device_info import toniebox_device_info, creative_tonie_device_info
+from .device_info import toniebox_device_info, creative_tonie_device_info, forget_removed_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,8 +24,7 @@ async def async_setup_entry(
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
         for tb_id, tb in hh.get("tonieboxes", {}).items():
-            features = tb.get("features", [])
-            is_tng = "tngSettings" in features
+            is_tng = is_tng_box(tb)
 
             # Always available
             entities += [
@@ -36,6 +35,9 @@ async def async_setup_entry(
             # Older boxes only (no tngSettings feature)
             if not is_tng:
                 entities.append(TonieboxAccelerometerSwitch(coordinator, hh_id, tb_id))
+            for schedule in tb.get("bedtime_schedules", []):
+                if schedule.get("id"):
+                    entities.append(BedtimeScheduleSwitch(coordinator, hh_id, tb_id, schedule))
 
         for t_id in hh.get("creativetonies", {}):
             entities += [
@@ -61,9 +63,18 @@ async def async_setup_entry(
             known_ct_ids.add((hh_id, ct_id))
         for disc_id in hh.get("discs", {}):
             known_disc_ids.add((hh_id, disc_id))
+    known_schedules = {
+        (tb_id, s["id"])
+        for hh in coordinator.data.get("households", {}).values()
+        for tb_id, tb in hh.get("tonieboxes", {}).items()
+        for s in tb.get("bedtime_schedules", [])
+        if s.get("id")
+    }
 
     @callback
     def _async_add_new_switch_entities() -> None:
+        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
+        forget_removed_ids(coordinator, known_disc_ids, "discs", "disc_")
         new_entities: list = []
         for hh_id, hh in coordinator.data.get("households", {}).items():
             for ct_id in hh.get("contenttonies", {}):
@@ -74,6 +85,11 @@ async def async_setup_entry(
                 if (hh_id, disc_id) not in known_disc_ids:
                     known_disc_ids.add((hh_id, disc_id))
                     new_entities.append(DiscLockSwitch(coordinator, hh_id, disc_id))
+            for tb_id, tb in hh.get("tonieboxes", {}).items():
+                for schedule in tb.get("bedtime_schedules", []):
+                    if schedule.get("id") and (tb_id, schedule["id"]) not in known_schedules:
+                        known_schedules.add((tb_id, schedule["id"]))
+                        new_entities.append(BedtimeScheduleSwitch(coordinator, hh_id, tb_id, schedule))
         if new_entities:
             async_add_entities(new_entities)
 
@@ -330,3 +346,50 @@ class TonieShuffleOnSwapSwitch(_TonieSwitch):
     async def async_turn_off(self, **kw):
         await self.coordinator.async_set_shuffle_enabled(self._t_id, False)
         self.async_write_ha_state()
+
+
+class BedtimeScheduleSwitch(_TbSwitch):
+    _attr_icon = "mdi:alarm"
+
+    def __init__(self, coordinator, hh_id, tb_id, schedule) -> None:
+        super().__init__(coordinator, hh_id, tb_id)
+        self._schedule_id = schedule["id"]
+        self._initial_name = schedule.get("name") or schedule["id"]
+        self._attr_unique_id = f"tb_{tb_id}_bedtime_schedule_{schedule['id']}"
+
+    @property
+    def _schedule(self) -> dict | None:
+        return next((s for s in self._tb.get("bedtime_schedules", []) if s.get("id") == self._schedule_id), None)
+
+    @property
+    def name(self) -> str:
+        # Follow renames made in the tonies app.
+        return (self._schedule or {}).get("name") or self._initial_name
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._schedule is not None
+
+    @property
+    def is_on(self) -> bool:
+        if self._optimistic_state is not None:
+            return self._optimistic_state
+        return bool((self._schedule or {}).get("enabled"))
+
+    async def _set(self, enabled: bool) -> None:
+        self._optimistic_toggle(enabled)
+        try:
+            await self.coordinator.client.patch_bedtime_schedule(
+                self._hh_id, self._tb_id, self._schedule_id, {"enabled": enabled}
+            )
+        except Exception:
+            # Don't keep showing a state the cloud never accepted.
+            self._optimistic_toggle(None)
+            raise
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._set(False)

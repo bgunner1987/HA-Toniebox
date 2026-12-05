@@ -9,10 +9,17 @@ from datetime import datetime, timedelta, timezone
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, SupportsResponse, callback
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    ServiceValidationError,
+)
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -23,6 +30,7 @@ from .const import (
     ICI_CMD_PLAYBACK, ICI_CMD_VOLUME, ICI_VOLUME_MAX_LEVEL,
     ICI_CMD_SLEEP_TIMER, ICI_CMD_SLEEP_NOW,
     SORT_BY_RANDOM, STORAGE_VERSION, STORAGE_KEY_SHUFFLE,
+    is_tng_box,
 )
 from .ici_client import TonieboxIciClient
 from .tonie_client import TonieCloudClient, TonieCloudAuthError, TonieCloudAPIError
@@ -70,16 +78,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Remove devices of Tonies / Tonieboxes that are no longer part of the
+    # household (instead of leaving them behind as "unavailable"). Runs once
+    # now and after every successful cloud poll.
+    coordinator.async_remove_stale_devices()
+    entry.async_on_unload(
+        coordinator.async_add_listener(coordinator.async_remove_stale_devices)
+    )
+
     _register_services(hass)
     return True
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow manual removal of a device that is no longer in the Tonie Cloud.
+
+    Devices that still exist in the household are refused, because they would
+    be re-created on the next poll anyway.
+    """
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is None or not coordinator.data:
+        return True
+    active = coordinator.active_device_identifiers()
+    return not any(
+        domain == DOMAIN and ident in active
+        for domain, ident in device_entry.identifiers
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if coordinator and coordinator.ici_client:
-        await coordinator.ici_client.disconnect()
-        coordinator.client.remove_token_listener(coordinator.ici_client.on_token_refreshed)
+    if coordinator:
+        await coordinator.async_stop_ici()
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok
@@ -134,6 +168,17 @@ async def _find_toniebox_target(hass: HomeAssistant, entity_id: str):
                         return coordinator, hh_id, tb_id, tb
 
     return None, None, None, None
+
+
+def _read_file(path: str) -> bytes | None:
+    """Read a file outside the event loop (used via async_add_executor_job).
+
+    Returns None if the path is not a regular file.
+    """
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
 
 
 def _slugify(text: str) -> str:
@@ -275,10 +320,6 @@ def _register_services(hass: HomeAssistant) -> None:
         file_path = call.data["file_path"]
         title = call.data.get("title", "")
 
-        if not os.path.isfile(file_path):
-            _LOGGER.error("upload_audio: file not found: %s", file_path)
-            return
-
         client, hh_id, t_id = await _find_creative_tonie(hass, entity_id)
         if not client:
             _LOGGER.error("upload_audio: entity not found: %s", entity_id)
@@ -288,17 +329,22 @@ def _register_services(hass: HomeAssistant) -> None:
         if not title:
             title = os.path.splitext(filename)[0]
 
+        # isfile() is blocking I/O too, so it runs in the executor with the read.
+        file_data = await hass.async_add_executor_job(_read_file, file_path)
+        if file_data is None:
+            raise ServiceValidationError(f"upload_audio: file not found: {file_path}")
+
         try:
-            with open(file_path, "rb") as f:
-                file_data = f.read()
             await client.upload_and_add_chapter(hh_id, t_id, file_data, filename, title)
             await _refresh_all(hass)
             _LOGGER.info("upload_audio: successfully uploaded '%s' to %s", filename, entity_id)
         except Exception as err:
             _LOGGER.error("upload_audio failed for %s: %s", file_path, err)
 
-    hass.services.async_register(
-        DOMAIN, "upload_audio", handle_upload_audio,
+    # Admin-only: the service reads an arbitrary path on the host and sends it
+    # to the Tonie Cloud, so non-admin users must not be able to call it.
+    async_register_admin_service(
+        hass, DOMAIN, "upload_audio", handle_upload_audio,
         schema=vol.Schema({
             vol.Required("entity_id"): cv.string,
             vol.Required("file_path"): cv.string,
@@ -329,7 +375,7 @@ def _register_services(hass: HomeAssistant) -> None:
         if not coordinator or not tb:
             _LOGGER.error("sleeptimer: Toniebox not found for %s", call.data["entity_id"])
             return
-        if tb.get("generation") != "tng":
+        if not is_tng_box(tb):
             _LOGGER.warning(
                 "sleeptimer: only supported on Toniebox 2 (TNG); %s is %s",
                 call.data["entity_id"], tb.get("generation"),
@@ -340,13 +386,79 @@ def _register_services(hass: HomeAssistant) -> None:
         if minutes <= 0:
             coordinator.ici_cancel_sleep_timer(mac)
         else:
-            coordinator.ici_set_sleep_timer(mac, minutes * 60)
+            alarm = call.data.get("alarm")
+            coordinator.ici_set_sleep_timer(
+                mac,
+                minutes * 60,
+                {
+                    "morningLight": bool(alarm.get("morning_light", True)),
+                    "tone": alarm.get("tone", "alarmLoop1.opus"),
+                    "volume": int(alarm.get("volume", 100)),
+                } if alarm else None,
+                bool(call.data.get("one_time_alarm", False)),
+            )
 
     hass.services.async_register(
         DOMAIN, "sleeptimer", handle_sleeptimer,
         schema=vol.Schema({
             vol.Required("entity_id"): cv.string,
-            vol.Required("minutes"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+            vol.Required("minutes"): vol.All(vol.Coerce(int), vol.Range(min=0, max=1092)),
+            vol.Optional("one_time_alarm", default=False): bool,
+            vol.Optional("alarm"): vol.Schema({
+                vol.Optional("tone", default="alarmLoop1.opus"): str,
+                vol.Optional("volume", default=100): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
+                vol.Optional("morning_light", default=True): bool,
+            }),
+        }),
+    )
+
+    schedule_fields = {
+        "name": "name", "sleep_time": "sleepTime", "wakeup_time": "wakeupTime", "days": "days",
+        "enabled": "enabled", "alarm_enabled": "alarmEnabled", "alarm_morning_light": "alarmMorningLight",
+        "alarm_tone": "alarmTone", "alarm_volume": "alarmVolume",
+    }
+
+    async def handle_set_bedtime_schedule(call):
+        client, hh_id, tb_id = await _find_toniebox(hass, call.data["entity_id"])
+        if not client:
+            raise ServiceValidationError(f"{call.data['entity_id']} is not a Toniebox")
+        payload = {api: call.data[key] for key, api in schedule_fields.items() if key in call.data}
+        if "schedule_id" in call.data:
+            result = await client.patch_bedtime_schedule(hh_id, tb_id, call.data["schedule_id"], payload)
+        else:
+            result = await client.create_bedtime_schedule(hh_id, tb_id, payload)
+        await _refresh_all(hass)
+        return result if isinstance(result, dict) else {}
+
+    async def handle_delete_bedtime_schedule(call):
+        client, hh_id, tb_id = await _find_toniebox(hass, call.data["entity_id"])
+        if not client:
+            raise ServiceValidationError(f"{call.data['entity_id']} is not a Toniebox")
+        await client.delete_bedtime_schedule(hh_id, tb_id, call.data["schedule_id"])
+        await _refresh_all(hass)
+
+    hass.services.async_register(
+        DOMAIN, "set_bedtime_schedule", handle_set_bedtime_schedule,
+        schema=vol.Schema({
+            vol.Required("entity_id"): cv.string,
+            vol.Optional("schedule_id"): cv.string,
+            vol.Optional("name"): cv.string,
+            vol.Optional("sleep_time"): vol.All(cv.time, lambda t: t.strftime("%H:%M")),
+            vol.Optional("wakeup_time"): vol.All(cv.time, lambda t: t.strftime("%H:%M")),
+            vol.Optional("days"): [vol.In(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"])],
+            vol.Optional("enabled"): cv.boolean,
+            vol.Optional("alarm_enabled"): cv.boolean,
+            vol.Optional("alarm_morning_light"): cv.boolean,
+            vol.Optional("alarm_tone"): cv.string,
+            vol.Optional("alarm_volume"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
+        }),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "delete_bedtime_schedule", handle_delete_bedtime_schedule,
+        schema=vol.Schema({
+            vol.Required("entity_id"): cv.string,
+            vol.Required("schedule_id"): cv.string,
         }),
     )
 
@@ -417,6 +529,7 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
         self.client = client
         self.entry = entry
         self.ici_client: TonieboxIciClient | None = None
+        self._token_refresh_unsub: CALLBACK_TYPE | None = None
         self._mac_to_tb: dict[str, tuple[str, str]] = {}  # mac → (hh_id, tb_id)
         # ── Shuffle on swap ──
         # Persisted per-Creative-Tonie toggle (tonie_id → bool).
@@ -425,6 +538,11 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
         # Last placed tonie per box (box_id → tonie_id | None), tracked in memory
         # to detect a *displacement* (one tonie replaced by a different one).
         self._last_placed: dict[str, str | None] = {}
+        # ── Stale device cleanup ──
+        # Incremented on every completed cloud poll; cleanup runs once per poll
+        # (not on every ICI push, which also notifies coordinator listeners).
+        self._poll_seq = 0
+        self._cleanup_seq = -1
         super().__init__(
             hass, _LOGGER,
             name=DOMAIN,
@@ -549,9 +667,10 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                         "name": tb.get("name", tb_id),
                         "macAddress": mac,
                         "generation": tb.get("generation"),
+                        "features": tb.get("features", []),
                     })
 
-            tng_boxes = [b for b in all_boxes if b.get("generation") == "tng"]
+            tng_boxes = [b for b in all_boxes if is_tng_box(b)]
             if not tng_boxes:
                 _LOGGER.debug("No TNG boxes found, ICI not needed")
                 return
@@ -559,9 +678,15 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
             self.ici_client = TonieboxIciClient(
                 on_message_callback=self._on_ici_message,
                 loop=asyncio.get_running_loop(),
-                on_auth_failed=self._on_ici_token_refresh_needed,
+                on_auth_failed=self._on_ici_auth_failed,
             )
             self.client.add_token_listener(self.ici_client.on_token_refreshed)
+            # The ICI broker drops the session once the token it connected with
+            # expires; paho's auto-reconnect then retries with that expired token
+            # and is rejected. Refresh ahead of expiry so ICI always reconnects
+            # with a valid token instead of waiting for the next REST poll.
+            self.client.add_token_listener(self._schedule_token_refresh)
+            self._schedule_token_refresh()
 
             token = self.client.access_token
             if token:
@@ -570,16 +695,49 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
         except Exception:
             _LOGGER.warning("Failed to start ICI MQTT", exc_info=True)
 
-    async def _on_ici_token_refresh_needed(self) -> None:
-        """Refresh the token before ICI reconnects or after auth rejection.
+    @callback
+    def _schedule_token_refresh(self, _token: str | None = None, delay: float | None = None) -> None:
+        """(Re)arm the proactive token refresh timer."""
+        if self._token_refresh_unsub:
+            self._token_refresh_unsub()
+        if delay is None:
+            delay = max(10.0, self.client.seconds_until_token_refresh())
+        self._token_refresh_unsub = async_call_later(
+            self.hass, delay, self._async_proactive_token_refresh
+        )
 
-        The refresh notifies the ICI client's existing token listener, which
-        reconnects with the newly issued token.
+    async def _async_proactive_token_refresh(self, _now) -> None:
+        """Refresh the access token before it expires (keeps ICI authorised)."""
+        self._token_refresh_unsub = None
+        try:
+            # On success the token listeners fire, which re-arms this timer and
+            # reconnects ICI with the new token.
+            await self.client.async_refresh_token()
+        except Exception:
+            _LOGGER.debug("Proactive token refresh failed, retrying in 60s", exc_info=True)
+            self._schedule_token_refresh(delay=60)
+
+    async def async_stop_ici(self) -> None:
+        """Stop ICI and the proactive token refresh (config entry unload)."""
+        if self._token_refresh_unsub:
+            self._token_refresh_unsub()
+            self._token_refresh_unsub = None
+        self.client.remove_token_listener(self._schedule_token_refresh)
+        if self.ici_client:
+            await self.ici_client.disconnect()
+            self.client.remove_token_listener(self.ici_client.on_token_refreshed)
+
+    async def _on_ici_auth_failed(self) -> None:
+        """Called by the ICI client when the MQTT broker rejects the access token.
+
+        Forces an immediate REST token refresh instead of waiting for the next
+        poll cycle; the refresh notifies the ICI client's token listener, which
+        reconnects with the new token.
         """
         try:
             await self.client.async_refresh_token()
         except Exception:
-            _LOGGER.debug("ICI token refresh request failed", exc_info=True)
+            _LOGGER.debug("Proactive token refresh after ICI auth failure failed", exc_info=True)
 
     @staticmethod
     def _parse_playback_state(payload: dict) -> dict:
@@ -616,6 +774,29 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
             "position": position,
             "updated_at": now,
         }
+
+    @staticmethod
+    def _enrich_placed_tonie(tonie: dict, tb: dict, hh_data: dict) -> dict:
+        """Fill name/image/type of an ICI-reported placed Tonie.
+
+        ICI playback/state only carries the Tonie ID and is re-sent on every
+        chapter change. Without this, each push would replace the enriched
+        placement from the last poll with a bare {"id": ...}, so the current
+        Tonie sensor drops to unknown until the follow-up refresh re-enriches it.
+        """
+        tonie_id = tonie.get("id")
+        prev = (tb.get("placement") or {}).get("tonie") or {}
+        known = (
+            hh_data.get("creativetonies", {}).get(tonie_id)
+            or hh_data.get("contenttonies", {}).get(tonie_id)
+            or hh_data.get("discs", {}).get(tonie_id)
+            or {}
+        )
+        base = dict(prev) if prev.get("id") == tonie_id else {}
+        merged = {**base, **{k: v for k, v in tonie.items() if v}}
+        merged["name"] = merged.get("name") or known.get("name")
+        merged["imageUrl"] = merged.get("imageUrl") or known.get("image_url")
+        return merged
 
     def _on_ici_message(self, mac: str, subtopic: str, payload: dict) -> None:
         """Handle an ICI MQTT message (called from the event loop)."""
@@ -691,6 +872,7 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                     "state": stl.get("state"),
                     "duration": stl.get("duration"),
                     "until": stl.get("until"),
+                    "alarm": stl.get("alarm"),
                 }
             else:
                 tb["sleep_timer"] = {}
@@ -713,6 +895,8 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                 else:
                     flat_id = payload.get("tonieId") or payload.get("id")
                     tonie = {"id": flat_id} if flat_id else None
+                if tonie:
+                    tonie = self._enrich_placed_tonie(tonie, tb, data.get("households", {}).get(hh_id, {}))
                 tb["placement"] = {"tonie": tonie} if tonie else {}
                 tb["playback_state"] = self._parse_playback_state(payload)
                 # Real-time swap detection: shuffle a displaced Creative Tonie.
@@ -768,11 +952,30 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
         self._ici_publish(mac, ICI_CMD_SLEEP_TIMER, {"state": "on", "duration": 300})
         return self._ici_publish(mac, ICI_CMD_SLEEP_NOW, {})
 
-    def ici_set_sleep_timer(self, mac: str, seconds: int) -> bool:
-        """Arm a sleep timer: the box falls asleep on its own after `seconds`."""
-        return self._ici_publish(
-            mac, ICI_CMD_SLEEP_TIMER, {"state": "on", "duration": int(seconds)}
-        )
+    def ici_set_sleep_timer(
+        self,
+        mac: str,
+        seconds: int,
+        alarm: dict | None = None,
+        one_time_alarm: bool = False,
+    ) -> bool:
+        """Arm a sleep timer: the box falls asleep on its own after `seconds`.
+
+        `seconds` is sent as a uint16 field, so it must stay below 65536
+        (max 1092 minutes); larger values wrap on the box.
+
+        `alarm` arms the alarm that fires when the timer ends, in the shape the
+        official app sends: {"morningLight": bool, "tone": str, "volume": int}.
+        Without it the box only ever gets a plain timer, never an alarm.
+        """
+        payload: dict = {"state": "on", "duration": int(seconds)}
+        if one_time_alarm:
+            payload["oneTimeAlarm"] = True
+        if alarm:
+            # the app sends this first; without it the box jumps to full volume
+            self._ici_publish(mac, "alarm-preview", {"tone": None})
+            payload["alarm"] = alarm
+        return self._ici_publish(mac, ICI_CMD_SLEEP_TIMER, payload)
 
     def ici_cancel_sleep_timer(self, mac: str) -> bool:
         """Cancel a running sleep timer."""
@@ -785,6 +988,7 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
             raise ConfigEntryAuthFailed(str(err)) from err
         except Exception as err:
             raise UpdateFailed(f"Tonie Cloud error: {err}") from err
+        self._poll_seq += 1
         # Detect Tonie swaps from the freshly polled placement and, if enabled,
         # shuffle any displaced Creative Tonie. Never let this break the poll.
         try:
@@ -793,6 +997,99 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.warning("Shuffle-on-swap poll processing failed", exc_info=True)
         return result
 
+    # ── Stale device cleanup ───────────────────────────────────────────────────
+
+    def active_device_identifiers(self) -> set[str]:
+        """Return the device identifiers backed by the current cloud data."""
+        active: set[str] = set()
+        for hh_id, hh in (self.data or {}).get("households", {}).items():
+            active.add(f"hh_{hh_id}")
+            for tb_id in hh.get("tonieboxes", {}):
+                active.add(f"tb_{tb_id}")
+                active.add(f"tb_{tb_id}_headphones")
+            for t_id in hh.get("creativetonies", {}):
+                active.add(f"ct_{t_id}")
+            for t_id in hh.get("contenttonies", {}):
+                active.add(f"content_{t_id}")
+            for d_id in hh.get("discs", {}):
+                active.add(f"disc_{d_id}")
+        return active
+
+    def _cleanup_prefixes(self) -> tuple[str, ...]:
+        """Identifier prefixes that may be cleaned up after this poll.
+
+        A category is only eligible if its source was fetched successfully for
+        every household; otherwise a missing item may just be an API hiccup.
+        """
+        data = self.data or {}
+        households = data.get("households", {})
+        if not data.get("households_ok") or not households:
+            return ()
+
+        def _ok(source: str) -> bool:
+            return all(
+                hh.get("sources_ok", {}).get(source) for hh in households.values()
+            )
+
+        prefixes: list[str] = ["hh_"]
+        if _ok("tonieboxes"):
+            prefixes.append("tb_")
+        if _ok("creativetonies"):
+            prefixes.append("ct_")
+        if _ok("contenttonies"):
+            prefixes.append("content_")
+        if _ok("discs"):
+            prefixes.append("disc_")
+        return tuple(prefixes)
+
+    @callback
+    def async_remove_stale_devices(self) -> None:
+        """Remove devices whose Tonie / Toniebox left the household.
+
+        Without this, a Tonie removed in the Tonies app stays in Home Assistant
+        forever as an "unavailable" device with unavailable entities.
+        """
+        if not self.last_update_success or self._cleanup_seq == self._poll_seq:
+            return
+        self._cleanup_seq = self._poll_seq
+
+        prefixes = self._cleanup_prefixes()
+        if not prefixes:
+            return
+        active = self.active_device_identifiers()
+        dev_reg = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(dev_reg, self.entry.entry_id):
+            idents = [i for d, i in device.identifiers if d == DOMAIN]
+            if not idents or any(i in active for i in idents):
+                continue
+            if not all(i.startswith(prefixes) for i in idents):
+                continue
+            _LOGGER.info(
+                "Removing device %s (%s): no longer part of the Tonie household",
+                device.name_by_user or device.name, ", ".join(idents),
+            )
+            # A device belongs to a single config entry, so remove the device
+            # itself. Detaching it via remove_config_entry_id is deprecated
+            # and stops working in Home Assistant 2027.8.
+            dev_reg.async_remove_device(device.id)
+
+    async def _fetch_bedtime_schedules(
+        self, hh_id: str, tb_id: str, box: dict, prev_tb: dict
+    ) -> list:
+        """Bedtime schedules of an alarm-capable box.
+
+        Fetched on its own so a failing request never drops the box from the
+        poll; the last known schedules are kept instead.
+        """
+        if "sleepTimerAlarm" not in box.get("features", []):
+            return []
+        try:
+            schedules = await self.client.get_bedtime_schedules(hh_id, tb_id)
+        except Exception as e:
+            _LOGGER.debug("Could not fetch bedtime schedules for %s: %s", tb_id, e)
+            return prev_tb.get("bedtime_schedules") or []
+        return schedules if isinstance(schedules, list) else []
+
     async def _fetch_all(self) -> dict:
         result: dict = {
             "me": {},
@@ -800,6 +1097,9 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
             "notifications": [],
             "system_notifications": [],
             "invitations": [],
+            # True only if the household list itself was fetched successfully.
+            # Used to decide whether stale devices may be removed safely.
+            "households_ok": False,
         }
 
         # User profile
@@ -832,6 +1132,7 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
         except Exception as e:
             _LOGGER.error("Could not fetch households: %s", e)
             return result
+        result["households_ok"] = isinstance(households, list) and bool(households)
 
         for hh in households:
             hh_id = hh.get("id", "")
@@ -847,6 +1148,15 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                 "tonieboxes": {},
                 "children": [],
                 "memberships": [],
+                # Which sources were fetched completely in this poll. Devices of
+                # a category are only cleaned up when its source succeeded, so a
+                # transient API error never removes anything.
+                "sources_ok": {
+                    "creativetonies": False,
+                    "contenttonies": False,
+                    "discs": False,
+                    "tonieboxes": False,
+                },
             }
 
             # ── Creative Tonies ───────────────────────────────────────────────
@@ -931,8 +1241,15 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                             "live": tonie.get("live", False),
                             "private": tonie.get("private", False),
                             "transcoding": tonie.get("transcoding", False),
+                            "transcoding_errors": tonie.get("transcodingErrors", []),
+                            "seconds_remaining": tonie.get("secondsRemaining"),
+                            "seconds_present": tonie.get("secondsPresent"),
+                            "chapters_remaining": tonie.get("chaptersRemaining"),
+                            "chapters_present": tonie.get("chaptersPresent"),
+                            "last_update": tonie.get("lastUpdate"),
                         }
 
+                hh_data["sources_ok"]["creativetonies"] = True
             except Exception as e:
                 _LOGGER.warning("Could not fetch creative tonies for %s: %s", hh_id, e)
 
@@ -970,7 +1287,14 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                         errors = resp.get("errors")
                         if errors:
                             _LOGGER.debug("GraphQL returned errors for %s: %s", field, errors)
-                        connection = (resp.get("data") or {}).get(field) or {}
+                        connection = (resp.get("data") or {}).get(field)
+                        if not isinstance(connection, dict):
+                            # No usable data — treat as a failed fetch instead
+                            # of an empty list (which would look like "all
+                            # Tonies were removed").
+                            raise TonieCloudAPIError(
+                                f"GraphQL {field} returned no data: {errors}"
+                            )
                         edges = connection.get("edges") or []
                         nodes.extend(
                             e["node"] for e in edges
@@ -995,19 +1319,6 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                     salesId
                     series { name }
                     chapters { id title seconds transcoding }
-                    """,
-                )
-                discs = await _fetch_relay_all(
-                    "myDiscs",
-                    """
-                    id
-                    householdId
-                    title
-                    coverImageUrl
-                    discImageUrl
-                    lock
-                    language
-                    salesId
                     """,
                 )
 
@@ -1050,25 +1361,44 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                         "toniebox_id": None,
                     }
 
-                # Discs
-                for disc in discs:
-                    if disc.get("householdId") != hh_id:
-                        continue
-                    d_id = disc.get("id", "")
-                    if not d_id or d_id in hh_data["discs"]:
-                        continue
-                    hh_data["discs"][d_id] = {
-                        "id": d_id,
-                        "name": disc.get("title") or d_id,
-                        "image_url": disc.get("coverImageUrl") or disc.get("discImageUrl"),
-                        "household_id": hh_id,
-                        "locked": disc.get("lock", False),
-                        "language": disc.get("language"),
-                        "sales_id": disc.get("salesId"),
-                        "item_id": None,
-                        "toniebox_id": None,
-                    }
+                hh_data["sources_ok"]["contenttonies"] = True
 
+                # Discs — fetched separately so a failing myDiscs query keeps
+                # the Content Tonies loaded above (and only blocks disc cleanup).
+                try:
+                    discs = await _fetch_relay_all(
+                        "myDiscs",
+                        """
+                        id
+                        householdId
+                        title
+                        coverImageUrl
+                        discImageUrl
+                        lock
+                        language
+                        salesId
+                        """,
+                    )
+                    for disc in discs:
+                        if disc.get("householdId") != hh_id:
+                            continue
+                        d_id = disc.get("id", "")
+                        if not d_id or d_id in hh_data["discs"]:
+                            continue
+                        hh_data["discs"][d_id] = {
+                            "id": d_id,
+                            "name": disc.get("title") or d_id,
+                            "image_url": disc.get("coverImageUrl") or disc.get("discImageUrl"),
+                            "household_id": hh_id,
+                            "locked": disc.get("lock", False),
+                            "language": disc.get("language"),
+                            "sales_id": disc.get("salesId"),
+                            "item_id": None,
+                            "toniebox_id": None,
+                        }
+                    hh_data["sources_ok"]["discs"] = True
+                except Exception as e:
+                    _LOGGER.debug("GraphQL discs query failed for %s: %s", hh_id, e)
             except Exception as e:
                 _LOGGER.debug("GraphQL query failed for %s: %s", hh_id, e)
 
@@ -1291,7 +1621,11 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator):
                         "sleep_timer": prev_tb.get("sleep_timer") or {},
                         "extras": box.get("extras", {}),
                         "playback_info": playback_info,
+                        "bedtime_schedules": await self._fetch_bedtime_schedules(
+                            hh_id, b_id, box, prev_tb
+                        ),
                     }
+                hh_data["sources_ok"]["tonieboxes"] = True
             except Exception as e:
                 _LOGGER.debug("Could not fetch tonieboxes for %s: %s", hh_id, e)
 

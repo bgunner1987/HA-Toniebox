@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, TONIEBOX_ONLINE_TIMEOUT_MINUTES
+from .const import DOMAIN, TONIEBOX_ONLINE_TIMEOUT_MINUTES, is_tng_box
 from .content_tonie import (
     ContentTonieActiveBinarySensor,
     ContentTonieLockBinarySensor,
@@ -20,7 +20,7 @@ from .content_tonie import (
     DiscActiveBinarySensor,
     DiscLockBinarySensor,
 )
-from .device_info import toniebox_device_info, headphones_device_info
+from .device_info import toniebox_device_info, headphones_device_info, forget_removed_ids
 
 
 async def async_setup_entry(
@@ -36,7 +36,7 @@ async def async_setup_entry(
                 TonieboxLEDSensor(coordinator, hh_id, tb_id),
             ]
             # ICI sensors — TNG boxes only (via real-time push)
-            if tb.get("generation") == "tng":
+            if is_tng_box(tb):
                 entities.append(TonieboxChargingSensor(coordinator, hh_id, tb_id))
                 entities.append(HeadphonesConnectedSensor(coordinator, hh_id, tb_id))
                 entities.append(TonieboxSleepTimerActiveSensor(coordinator, hh_id, tb_id))
@@ -67,6 +67,8 @@ async def async_setup_entry(
 
     @callback
     def _async_add_new_binary_sensor_entities() -> None:
+        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
+        forget_removed_ids(coordinator, known_disc_ids, "discs", "disc_")
         new_entities: list = []
         for hh_id, hh in coordinator.data.get("households", {}).items():
             for ct_id in hh.get("contenttonies", {}):
@@ -209,7 +211,7 @@ class TonieboxSleepTimerActiveSensor(_TbBin):
         sleep_until = None
         if timer.get("state") == "on" and isinstance(until, (int, float)):
             sleep_until = datetime.fromtimestamp(until, tz=timezone.utc).isoformat()
-        return {"sleep_until": sleep_until, "duration_seconds": timer.get("duration")}
+        return {"sleep_until": sleep_until, "duration_seconds": timer.get("duration"), "alarm": timer.get("alarm")}
 
 
 class HeadphonesConnectedSensor(_TbBin):

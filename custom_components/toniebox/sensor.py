@@ -1,14 +1,17 @@
 """Sensor platform — read-only state and info sensors."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, is_tng_box
 from .content_tonie import (
     ContentTonieCurrentBoxSensor,
     ContentTonieChapterCountSensor,
@@ -18,6 +21,7 @@ from .content_tonie import (
     DiscSalesSensor,
 )
 from .device_info import (
+    forget_removed_ids,
     household_device_info,
     toniebox_device_info,
     headphones_device_info,
@@ -50,7 +54,6 @@ async def async_setup_entry(
 
         # ── Toniebox sensors ──────────────────────────────────────────────────
         for tb_id, tb in hh.get("tonieboxes", {}).items():
-            features = tb.get("features", [])
             entities += [
                 TonieboxCurrentTonieSensor(coordinator, hh_id, tb_id),
                 TonieboxCurrentTonieIdSensor(coordinator, hh_id, tb_id),
@@ -66,11 +69,10 @@ async def async_setup_entry(
             # Timezone sensor — always useful
             entities.append(TonieboxTimezoneSensor(coordinator, hh_id, tb_id))
             # Bedtime color — only on tng
-            if "tngSettings" in features:
+            if is_tng_box(tb):
                 entities.append(TonieboxBedtimeColorSensor(coordinator, hh_id, tb_id))
             # ICI sensors — TNG boxes only (battery, headphones via real-time push)
-            generation = tb.get("generation", "")
-            if generation == "tng":
+            if is_tng_box(tb):
                 entities += [
                     TonieboxBatterySensor(coordinator, hh_id, tb_id),
                     TonieboxBatteryStatusSensor(coordinator, hh_id, tb_id),
@@ -81,6 +83,8 @@ async def async_setup_entry(
                     HeadphonesBatterySensor(coordinator, hh_id, tb_id),
                     HeadphonesColorSensor(coordinator, hh_id, tb_id),
                 ]
+            if "sleepTimerAlarm" in tb.get("features", []):
+                entities.append(TonieboxNextAlarmSensor(coordinator, hh_id, tb_id))
 
         # ── Creative Tonie sensors ────────────────────────────────────────────
         for t_id in hh.get("creativetonies", {}):
@@ -120,6 +124,8 @@ async def async_setup_entry(
 
     @callback
     def _async_add_new_sensor_entities() -> None:
+        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
+        forget_removed_ids(coordinator, known_disc_ids, "discs", "disc_")
         new_entities: list = []
         for hh_id, hh in coordinator.data.get("households", {}).items():
             for ct_id in hh.get("contenttonies", {}):
@@ -555,6 +561,64 @@ class TonieboxLastOnlineSensor(_TbBase):
         return self._tb.get("last_online_at")
 
 
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _parse_hhmm(value) -> tuple[int, int] | None:
+    """'HH:MM' or 'HH:MM:SS' -> (hour, minute), None if unusable."""
+    try:
+        hour, minute = (int(p) for p in str(value).split(":")[:2])
+    except (TypeError, ValueError):
+        return None
+    if 0 <= hour < 24 and 0 <= minute < 60:
+        return hour, minute
+    return None
+
+
+def next_alarm(schedules: list, now):
+    """(next wake-up after `now`, its schedule) over the enabled alarm schedules, or (None, None)."""
+    candidates = []
+    for s in schedules:
+        if not (s.get("enabled") and s.get("alarmEnabled")):
+            continue
+        hhmm = _parse_hhmm(s.get("wakeupTime"))
+        if hhmm is None:
+            continue
+        hour, minute = hhmm
+        for offset in range(8):
+            t = (now + timedelta(days=offset)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if t > now and WEEKDAYS[t.weekday()] in s.get("days", []):
+                candidates.append((t, s))
+                break
+    return min(candidates, key=lambda c: c[0], default=(None, None))
+
+
+class TonieboxNextAlarmSensor(_TbBase):
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:alarm"
+    _attr_translation_key = "next_alarm"
+
+    def __init__(self, coordinator, hh_id, tb_id):
+        super().__init__(coordinator, hh_id, tb_id)
+        self._attr_unique_id = f"tb_{tb_id}_next_alarm"
+
+    def _now(self):
+        """Now in the box's own time zone — the schedule times are local to the box."""
+        box_tz = self._tb.get("timezone")
+        # Unknown / missing zone -> None -> Home Assistant's own time zone.
+        return dt_util.now(dt_util.get_time_zone(box_tz) if box_tz else None)
+
+    @property
+    def native_value(self):
+        return next_alarm(self._tb.get("bedtime_schedules", []), self._now())[0]
+
+    @property
+    def extra_state_attributes(self):
+        schedules = self._tb.get("bedtime_schedules", [])
+        return {"schedule": next_alarm(schedules, self._now())[1], "schedules": schedules}
+
+
 class _HeadphonesBase(_TbIciBase):
     """Base for sensors belonging to the headphones sub-device."""
 
@@ -744,12 +808,12 @@ class CreativeTonieTranscodingSensor(_TonieBase):
     @property
     def extra_state_attributes(self):
         return {
-            "seconds_remaining": self._tonie.get("secondsRemaining"),
-            "seconds_present": self._tonie.get("secondsPresent"),
-            "chapters_remaining": self._tonie.get("chaptersRemaining"),
-            "chapters_present": self._tonie.get("chaptersPresent"),
-            "last_update": self._tonie.get("lastUpdate"),
-            "transcoding_errors": self._tonie.get("transcodingErrors", []),
+            "seconds_remaining": self._tonie.get("seconds_remaining"),
+            "seconds_present": self._tonie.get("seconds_present"),
+            "chapters_remaining": self._tonie.get("chapters_remaining"),
+            "chapters_present": self._tonie.get("chapters_present"),
+            "last_update": self._tonie.get("last_update"),
+            "transcoding_errors": self._tonie.get("transcoding_errors", []),
         }
 
 
@@ -768,7 +832,7 @@ class CreativeTonieCapacitySensor(_TonieBase):
 
     @property
     def native_value(self):
-        secs = self._tonie.get("secondsRemaining")
+        secs = self._tonie.get("seconds_remaining")
         return round(secs / 60, 1) if secs is not None else None
 
 
@@ -792,12 +856,14 @@ class TonieboxCurrentTonieSensor(_TbBase):
     def _placed_tonie(self) -> dict:
         placement = self._placement
         tonie = placement.get("tonie") or {}
-        if tonie.get("id"):
+        if tonie.get("id") and tonie.get("name"):
             return tonie
-        # Fallback: flat placement (tonieId / id) that __init__ may not have
-        # had a chance to normalise yet (e.g. first read before coordinator run).
+        # Fallback: bare ID (e.g. straight from an ICI push) or flat placement
+        # (tonieId / id) that __init__ may not have had a chance to normalise
+        # yet — resolve name/image from the known tonies.
         flat_id = (
-            placement.get("tonieId")
+            tonie.get("id")
+            or placement.get("tonieId")
             or placement.get("tonie_id")
             or placement.get("id")
         )
@@ -810,12 +876,13 @@ class TonieboxCurrentTonieSensor(_TbBase):
             )
             if known:
                 return {
+                    **tonie,
                     "id": flat_id,
                     "name": known.get("name"),
-                    "imageUrl": known.get("image_url"),
-                    "type": known.get("type"),
+                    "imageUrl": tonie.get("imageUrl") or known.get("image_url"),
+                    "type": tonie.get("type") or known.get("type"),
                 }
-            return {"id": flat_id}
+            return {**tonie, "id": flat_id}
         return {}
 
     @property
