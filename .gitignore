@@ -8,6 +8,4 @@ build/
 .env
 .venv/
 .venv-*/
-tests/
-pytest.ini
 *.zip

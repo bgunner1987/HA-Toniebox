@@ -7,14 +7,20 @@
         "data": {
           "username": "Indirizzo e-mail",
           "password": "Password"
+        },
+        "data_description": {
+          "username": "L'indirizzo e-mail del tuo account Tonies (quello che usi nell'app Tonies).",
+          "password": "La password del tuo account Tonies."
         }
       },
       "reauth_confirm": {
         "title": "Riautenticazione Toniebox",
-        "description": "La tua sessione è scaduta. Inserisci nuovamente le tue credenziali.",
+        "description": "Il cloud Toniebox ha rifiutato la password salvata per {username}. Inserisci la password attuale.",
         "data": {
-          "username": "Indirizzo e-mail",
           "password": "Password"
+        },
+        "data_description": {
+          "password": "La password attuale del tuo account Tonies."
         }
       }
     },
@@ -26,6 +32,44 @@
     "abort": {
       "already_configured": "Questo account Toniebox è già configurato.",
       "reauth_successful": "La riautenticazione è avvenuta con successo."
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Il cloud Toniebox ha rifiutato l'accesso. Esegui di nuovo l'autenticazione dell'integrazione Toniebox."
+    },
+    "cannot_connect": {
+      "message": "Il cloud Toniebox non è raggiungibile: {error}"
+    },
+    "update_failed": {
+      "message": "Il cloud Toniebox non è raggiungibile: {error}"
+    },
+    "cloud_request_failed": {
+      "message": "La richiesta al cloud Toniebox non è riuscita: {error}"
+    },
+    "ici_not_connected": {
+      "message": "Impossibile inviare il comando \"{command}\": la connessione in tempo reale (ICI) con la Toniebox non è attiva. Riprova tra un momento."
+    },
+    "entry_not_loaded": {
+      "message": "L'integrazione Toniebox non è caricata."
+    },
+    "entity_not_found": {
+      "message": "{entity_id} non è un'entità dell'integrazione Toniebox."
+    },
+    "not_a_creative_tonie": {
+      "message": "{entity_id} non appartiene a un Creative Tonie."
+    },
+    "not_a_toniebox": {
+      "message": "{entity_id} non appartiene a una Toniebox."
+    },
+    "not_tng": {
+      "message": "{entity_id} non supporta questa azione. È disponibile solo con la Toniebox 2."
+    },
+    "file_not_found": {
+      "message": "Il file {file_path} non esiste."
+    },
+    "offline_mode_read_only": {
+      "message": "La modalità offline può essere modificata solo sulla Toniebox stessa, non tramite il cloud."
     }
   },
   "services": {
@@ -215,22 +259,46 @@
       "current_tonie_id": {
         "name": "ID figura attuale"
       },
-      "battery": {"name": "Batteria attuale"},
-      "battery_status": {"name": "Stato batteria attuale"},
-      "last_battery": {"name": "Ultima batteria"},
-      "last_battery_status": {"name": "Ultimo stato batteria"},
-      "last_online": {"name": "Ultima volta online"},
-      "audio_output": {"name": "Uscita audio"},
-      "headphones_battery": {"name": "Batteria cuffie"},
-      "headphones_color": {"name": "Colore"}
+      "battery": {
+        "name": "Batteria attuale"
+      },
+      "battery_status": {
+        "name": "Stato batteria attuale"
+      },
+      "last_battery": {
+        "name": "Ultima batteria"
+      },
+      "last_battery_status": {
+        "name": "Ultimo stato batteria"
+      },
+      "last_online": {
+        "name": "Ultima volta online"
+      },
+      "audio_output": {
+        "name": "Uscita audio"
+      },
+      "headphones_battery": {
+        "name": "Batteria cuffie"
+      },
+      "headphones_color": {
+        "name": "Colore"
+      }
     },
     "image": {
-      "toniebox_image": {"name": "Immagine"}
+      "toniebox_image": {
+        "name": "Immagine"
+      }
     },
     "binary_sensor": {
-      "charging": {"name": "In carica"},
-      "headphones_connected": {"name": "Collegato"},
-      "sleeptimer_active": {"name": "Timer di spegnimento attivo"}
+      "charging": {
+        "name": "In carica"
+      },
+      "headphones_connected": {
+        "name": "Collegato"
+      },
+      "sleeptimer_active": {
+        "name": "Timer di spegnimento attivo"
+      }
     },
     "number": {
       "lightring_brightness": {

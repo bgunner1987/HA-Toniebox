@@ -9,15 +9,17 @@ from homeassistant.components.number import (
     NumberEntityDescription,
     NumberMode,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity, cloud_action
 from .device_info import toniebox_device_info
 
 _LOGGER = logging.getLogger(__name__)
+
+# Send one action at a time to the Tonie Cloud / ICI broker.
+PARALLEL_UPDATES = 1
 
 
 @dataclass(frozen=True)
@@ -104,9 +106,9 @@ _TB_NUMBERS: list[_TbNumberDesc] = [
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -122,7 +124,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class TonieboxNumber(CoordinatorEntity, NumberEntity):
+class TonieboxNumber(TonieboxEntity, NumberEntity):
     """A writable numeric setting of a Toniebox."""
 
     _attr_has_entity_name = True
@@ -164,12 +166,16 @@ class TonieboxNumber(CoordinatorEntity, NumberEntity):
 
     @property
     def available(self) -> bool:
-        return self._tb.get(self._desc.data_key) is not None or self._optimistic_value is not None
+        return super().available and (
+            self._tb.get(self._desc.data_key) is not None
+            or self._optimistic_value is not None
+        )
 
     def _handle_coordinator_update(self) -> None:
         self._optimistic_value = None
         super()._handle_coordinator_update()
 
+    @cloud_action
     async def async_set_native_value(self, value: float) -> None:
         self._optimistic_value = value
         self.async_write_ha_state()

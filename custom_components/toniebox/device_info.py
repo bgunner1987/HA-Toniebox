@@ -29,11 +29,24 @@ def _via_device_id(coordinator, parent_identifier: str) -> dict:
     """
     dev_reg = dr.async_get(coordinator.hass)
     if hasattr(dev_reg, "async_get_device_by_identifier"):
-        parent = dev_reg.async_get_device_by_identifier(
-            (DOMAIN, parent_identifier), coordinator.entry.entry_id
-        )
+        parent = _get_device(coordinator, parent_identifier)
         return {"via_device_id": parent.id} if parent else {}
     return {"via_device": (DOMAIN, parent_identifier)}
+
+
+def _get_device(coordinator, identifier: str) -> dr.DeviceEntry | None:
+    """Return this config entry's device with the given identifier, or None.
+
+    DeviceRegistry.async_get_device(identifiers=...) is deprecated and stops
+    working in Home Assistant 2027.8.0; async_get_device_by_identifier replaces
+    it (available since 2026.8). Older versions only have the old call.
+    """
+    dev_reg = dr.async_get(coordinator.hass)
+    if hasattr(dev_reg, "async_get_device_by_identifier"):
+        return dev_reg.async_get_device_by_identifier(
+            (DOMAIN, identifier), coordinator.entry.entry_id
+        )
+    return dev_reg.async_get_device(identifiers={(DOMAIN, identifier)})
 
 
 def forget_removed_ids(
@@ -47,12 +60,11 @@ def forget_removed_ids(
     Tonie is ever added to the household again.
     """
     households = coordinator.data.get("households", {})
-    dev_reg = dr.async_get(coordinator.hass)
     for key in list(known):
         hh_id, item_id = key
         if item_id in households.get(hh_id, {}).get(category, {}):
             continue
-        if dev_reg.async_get_device(identifiers={(DOMAIN, f"{prefix}{item_id}")}) is None:
+        if _get_device(coordinator, f"{prefix}{item_id}") is None:
             known.discard(key)
 
 

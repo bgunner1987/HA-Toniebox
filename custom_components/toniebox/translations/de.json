@@ -7,14 +7,20 @@
         "data": {
           "username": "E-Mail-Adresse",
           "password": "Passwort"
+        },
+        "data_description": {
+          "username": "Die E-Mail-Adresse deines Tonies-Kontos (die du auch in der Tonies-App verwendest).",
+          "password": "Das Passwort deines Tonies-Kontos."
         }
       },
       "reauth_confirm": {
         "title": "Erneute Anmeldung bei Toniebox",
-        "description": "Deine Sitzung ist abgelaufen. Bitte gib deine Zugangsdaten erneut ein.",
+        "description": "Die Tonie Cloud hat das gespeicherte Passwort für {username} abgelehnt. Bitte gib das aktuelle Passwort ein.",
         "data": {
-          "username": "E-Mail-Adresse",
           "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Das aktuelle Passwort deines Tonies-Kontos."
         }
       }
     },
@@ -28,92 +34,193 @@
       "reauth_successful": "Die erneute Anmeldung war erfolgreich."
     }
   },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Die Tonie Cloud hat die Anmeldung abgelehnt. Bitte melde die Toniebox-Integration erneut an."
+    },
+    "cannot_connect": {
+      "message": "Die Tonie Cloud ist nicht erreichbar: {error}"
+    },
+    "update_failed": {
+      "message": "Die Tonie Cloud ist nicht erreichbar: {error}"
+    },
+    "cloud_request_failed": {
+      "message": "Die Anfrage an die Tonie Cloud ist fehlgeschlagen: {error}"
+    },
+    "ici_not_connected": {
+      "message": "Der Befehl „{command}“ konnte nicht gesendet werden, weil die Live-Verbindung (ICI) zur Toniebox nicht besteht. Versuche es gleich noch einmal."
+    },
+    "entry_not_loaded": {
+      "message": "Die Toniebox-Integration ist nicht geladen."
+    },
+    "entity_not_found": {
+      "message": "{entity_id} ist keine Entität der Toniebox-Integration."
+    },
+    "not_a_creative_tonie": {
+      "message": "{entity_id} gehört zu keinem Creative Tonie."
+    },
+    "not_a_toniebox": {
+      "message": "{entity_id} gehört zu keiner Toniebox."
+    },
+    "not_tng": {
+      "message": "{entity_id} unterstützt diese Aktion nicht. Sie ist nur mit der Toniebox 2 verfügbar."
+    },
+    "file_not_found": {
+      "message": "Die Datei {file_path} existiert nicht."
+    },
+    "offline_mode_read_only": {
+      "message": "Der Offline-Modus lässt sich nur an der Toniebox selbst ändern, nicht über die Tonie Cloud."
+    }
+  },
   "services": {
     "clear_chapters": {
       "name": "Kapitel löschen",
       "description": "Alle Kapitel eines Kreativ-Tonies löschen.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        }
       }
     },
     "sort_chapters": {
       "name": "Kapitel sortieren",
       "description": "Kapitel eines Kreativ-Tonies sortieren.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "sort_by": { "name": "Sortieren nach", "description": "Kapitel sortieren nach: Titel, Dateiname, Datum oder zufällig (in eine neue zufällige Reihenfolge mischen)." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "sort_by": {
+          "name": "Sortieren nach",
+          "description": "Kapitel sortieren nach: Titel, Dateiname, Datum oder zufällig (in eine neue zufällige Reihenfolge mischen)."
+        }
       }
     },
     "remove_chapter": {
       "name": "Kapitel entfernen",
       "description": "Ein einzelnes Kapitel anhand seiner ID entfernen.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "chapter_id": { "name": "Kapitel-ID", "description": "Die ID des zu entfernenden Kapitels (aus dem Attribut 'chapters')." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "chapter_id": {
+          "name": "Kapitel-ID",
+          "description": "Die ID des zu entfernenden Kapitels (aus dem Attribut 'chapters')."
+        }
       }
     },
     "move_chapter": {
       "name": "Kapitel verschieben",
       "description": "Ein Kapitel eine Position nach oben oder unten verschieben.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "chapter_id": { "name": "Kapitel-ID", "description": "Die ID des zu verschiebenden Kapitels." },
-        "direction": { "name": "Richtung", "description": "'up' verschiebt nach vorne, 'down' nach hinten in der Liste." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "chapter_id": {
+          "name": "Kapitel-ID",
+          "description": "Die ID des zu verschiebenden Kapitels."
+        },
+        "direction": {
+          "name": "Richtung",
+          "description": "'up' verschiebt nach vorne, 'down' nach hinten in der Liste."
+        }
       }
     },
     "upload_audio": {
       "name": "Audio hochladen",
       "description": "Eine lokale Audiodatei als neues Kapitel auf einen Kreativ-Tonie hochladen. Unterstützte Formate: mp3, ogg, wav, flac, m4a, aac, opus.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "file_path": { "name": "Dateipfad", "description": "Absoluter Pfad zur Audiodatei auf dem HA-Host (z. B. /config/tonie_audio/geschichte.mp3)." },
-        "title": { "name": "Kapiteltitel", "description": "Titel des Kapitels. Standardmäßig wird der Dateiname ohne Erweiterung verwendet." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "file_path": {
+          "name": "Dateipfad",
+          "description": "Absoluter Pfad zur Audiodatei auf dem HA-Host (z. B. /config/tonie_audio/geschichte.mp3)."
+        },
+        "title": {
+          "name": "Kapiteltitel",
+          "description": "Titel des Kapitels. Standardmäßig wird der Dateiname ohne Erweiterung verwendet."
+        }
       }
     },
     "rename_tonie": {
       "name": "Tonie umbenennen",
       "description": "Einen Kreativ-Tonie umbenennen.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "name": { "name": "Neuer Name", "description": "Der neue Name des Tonies." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "name": {
+          "name": "Neuer Name",
+          "description": "Der neue Name des Tonies."
+        }
       }
     },
     "rename_toniebox": {
       "name": "Toniebox umbenennen",
       "description": "Eine Toniebox umbenennen.",
       "fields": {
-        "entity_id": { "name": "Toniebox", "description": "Die media_player-Entität der Toniebox." },
-        "name": { "name": "Neuer Name", "description": "Der neue Name der Toniebox." }
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "Die media_player-Entität der Toniebox."
+        },
+        "name": {
+          "name": "Neuer Name",
+          "description": "Der neue Name der Toniebox."
+        }
       }
     },
     "redeem_content_token": {
       "name": "Inhalts-Token einlösen",
       "description": "Einen kostenlosen Inhalts-Token auf einen Kreativ-Tonie einlösen.",
       "fields": {
-        "entity_id": { "name": "Kreativ-Tonie", "description": "Die media_player-Entität des Ziel-Kreativ-Tonies." },
-        "token": { "name": "Token", "description": "Der einzulösende Inhalts-Token." }
+        "entity_id": {
+          "name": "Kreativ-Tonie",
+          "description": "Die media_player-Entität des Ziel-Kreativ-Tonies."
+        },
+        "token": {
+          "name": "Token",
+          "description": "Der einzulösende Inhalts-Token."
+        }
       }
     },
     "apply_tune": {
       "name": "Tune anwenden",
       "description": "Einen gekauften Tune auf einen Tonie anwenden.",
       "fields": {
-        "entity_id": { "name": "Tonie", "description": "Die Tonie-Entität." },
-        "tune_id": { "name": "Tune-ID", "description": "Die ID des anzuwendenden Tunes." }
+        "entity_id": {
+          "name": "Tonie",
+          "description": "Die Tonie-Entität."
+        },
+        "tune_id": {
+          "name": "Tune-ID",
+          "description": "Die ID des anzuwendenden Tunes."
+        }
       }
     },
     "remove_tune": {
       "name": "Tune entfernen",
       "description": "Den aktiven Tune eines Tonies entfernen (stellt den Originalinhalt wieder her).",
       "fields": {
-        "entity_id": { "name": "Tonie", "description": "Die Tonie-Entität." }
+        "entity_id": {
+          "name": "Tonie",
+          "description": "Die Tonie-Entität."
+        }
       }
     },
     "redeem_voucher": {
       "name": "Gutschein einlösen",
       "description": "Einen Tunes-Gutscheincode einlösen.",
       "fields": {
-        "code": { "name": "Gutscheincode", "description": "Der einzulösende Gutscheincode." }
+        "code": {
+          "name": "Gutscheincode",
+          "description": "Der einzulösende Gutscheincode."
+        }
       }
     },
     "dismiss_all_notifications": {
@@ -124,116 +231,275 @@
       "name": "Einladung annehmen",
       "description": "Eine ausstehende Haushaltseinladung annehmen.",
       "fields": {
-        "invitation_id": { "name": "Einladungs-ID", "description": "Die ID der Einladung (aus dem Sensor 'Offene Einladungen')." }
+        "invitation_id": {
+          "name": "Einladungs-ID",
+          "description": "Die ID der Einladung (aus dem Sensor 'Offene Einladungen')."
+        }
       }
     },
     "decline_invitation": {
       "name": "Einladung ablehnen",
       "description": "Eine ausstehende Haushaltseinladung ablehnen.",
       "fields": {
-        "invitation_id": { "name": "Einladungs-ID", "description": "Die ID der Einladung." }
+        "invitation_id": {
+          "name": "Einladungs-ID",
+          "description": "Die ID der Einladung."
+        }
       }
     }
   },
   "entity": {
     "sensor": {
-      "current_tonie": {"name": "Aktuelle Figur"},
-      "current_tonie_id": {"name": "Aktuelle Figur ID"},
-      "account": {"name": "Konto"},
-      "tonies": {"name": "Kreativ-Tonies"},
-      "content_tonies": {"name": "Content Tonies"},
-      "discs": {"name": "Content Discs"},
-      "tonieboxes": {"name": "Tonieboxen"},
-      "children": {"name": "Kinder"},
-      "members": {"name": "Mitglieder"},
-      "notifications": {"name": "Benachrichtigungen"},
-      "pending_invitations": {"name": "Offene Einladungen"},
-      "firmware": {"name": "Firmware"},
-      "last_seen": {"name": "Zuletzt gesehen"},
-      "online_status": {"name": "Online-Status"},
-      "generation": {"name": "Generation"},
-      "features": {"name": "Features"},
-      "registered_at": {"name": "Hinzugefügt am"},
-      "timezone": {"name": "Zeitzone"},
-      "bedtime_color": {"name": "Schlafenszeit-Farbe"},
-      "chapter_count": {"name": "Kapitel"},
-      "total_duration": {"name": "Gesamtdauer"},
-      "next_alarm": {"name": "Nächster Wecker"},
-      "settings_applied": {"name": "Einstellungen übertragen"},
-      "setup_wifi": {"name": "Setup-WLAN (SSID)"},
-      "transcoding": {"name": "Transkodierung"},
-      "free_minutes": {"name": "Freie Zeit"},
-      "current_box": {"name": "Aktuelle Box"},
-      "sales_id": {"name": "Serien-ID"},
-      "battery": {"name": "Aktuelle Batterie"},
-      "battery_status": {"name": "Aktueller Batteriestatus"},
-      "last_battery": {"name": "Letzte Batterie"},
-      "last_battery_status": {"name": "Letzter Batteriestatus"},
-      "last_online": {"name": "Zuletzt online"},
-      "audio_output": {"name": "Audioausgabe"},
-      "headphones_battery": {"name": "Kopfhörer-Batterie"},
-      "headphones_color": {"name": "Farbe"}
+      "current_tonie": {
+        "name": "Aktuelle Figur"
+      },
+      "current_tonie_id": {
+        "name": "Aktuelle Figur ID"
+      },
+      "account": {
+        "name": "Konto"
+      },
+      "tonies": {
+        "name": "Kreativ-Tonies"
+      },
+      "content_tonies": {
+        "name": "Content Tonies"
+      },
+      "discs": {
+        "name": "Content Discs"
+      },
+      "tonieboxes": {
+        "name": "Tonieboxen"
+      },
+      "children": {
+        "name": "Kinder"
+      },
+      "members": {
+        "name": "Mitglieder"
+      },
+      "notifications": {
+        "name": "Benachrichtigungen"
+      },
+      "pending_invitations": {
+        "name": "Offene Einladungen"
+      },
+      "firmware": {
+        "name": "Firmware"
+      },
+      "last_seen": {
+        "name": "Zuletzt gesehen"
+      },
+      "online_status": {
+        "name": "Online-Status"
+      },
+      "generation": {
+        "name": "Generation"
+      },
+      "features": {
+        "name": "Features"
+      },
+      "registered_at": {
+        "name": "Hinzugefügt am"
+      },
+      "timezone": {
+        "name": "Zeitzone"
+      },
+      "bedtime_color": {
+        "name": "Schlafenszeit-Farbe"
+      },
+      "chapter_count": {
+        "name": "Kapitel"
+      },
+      "total_duration": {
+        "name": "Gesamtdauer"
+      },
+      "next_alarm": {
+        "name": "Nächster Wecker"
+      },
+      "settings_applied": {
+        "name": "Einstellungen übertragen"
+      },
+      "setup_wifi": {
+        "name": "Setup-WLAN (SSID)"
+      },
+      "transcoding": {
+        "name": "Transkodierung"
+      },
+      "free_minutes": {
+        "name": "Freie Zeit"
+      },
+      "current_box": {
+        "name": "Aktuelle Box"
+      },
+      "sales_id": {
+        "name": "Serien-ID"
+      },
+      "battery": {
+        "name": "Aktuelle Batterie"
+      },
+      "battery_status": {
+        "name": "Aktueller Batteriestatus"
+      },
+      "last_battery": {
+        "name": "Letzte Batterie"
+      },
+      "last_battery_status": {
+        "name": "Letzter Batteriestatus"
+      },
+      "last_online": {
+        "name": "Zuletzt online"
+      },
+      "audio_output": {
+        "name": "Audioausgabe"
+      },
+      "headphones_battery": {
+        "name": "Kopfhörer-Batterie"
+      },
+      "headphones_color": {
+        "name": "Farbe"
+      }
     },
     "number": {
-      "lightring_brightness": {"name": "Helligkeit Ring"},
-      "bedtime_lightring_brightness": {"name": "Schlafenszeit Helligkeit Ring"},
-      "bedtime_max_volume": {"name": "Schlafenszeit Max. Lautstärke Box"},
-      "bedtime_max_headphone_volume": {"name": "Schlafenszeit Max. Kopfhörerlautstärke"},
-      "max_volume": {"name": "Max. Lautstärke Box"},
-      "max_headphone_volume": {"name": "Max. Kopfhörerlautstärke"}
+      "lightring_brightness": {
+        "name": "Helligkeit Ring"
+      },
+      "bedtime_lightring_brightness": {
+        "name": "Schlafenszeit Helligkeit Ring"
+      },
+      "bedtime_max_volume": {
+        "name": "Schlafenszeit Max. Lautstärke Box"
+      },
+      "bedtime_max_headphone_volume": {
+        "name": "Schlafenszeit Max. Kopfhörerlautstärke"
+      },
+      "max_volume": {
+        "name": "Max. Lautstärke Box"
+      },
+      "max_headphone_volume": {
+        "name": "Max. Kopfhörerlautstärke"
+      }
     },
     "select": {
       "led_level": {
         "name": "LED-Helligkeit",
-        "state": {"on": "An", "off": "Aus", "dimmed": "Gedimmt"}
+        "state": {
+          "on": "An",
+          "off": "Aus",
+          "dimmed": "Gedimmt"
+        }
       },
       "skipping_direction": {
         "name": "Klapps-Richtung",
-        "state": {"right": "Rechte Seite klapsen", "left": "Linke Seite klapsen"}
+        "state": {
+          "right": "Rechte Seite klapsen",
+          "left": "Linke Seite klapsen"
+        }
       },
       "tap_direction": {
         "name": "Klopf-Richtung",
-        "state": {"left": "Links", "right": "Rechts"}
+        "state": {
+          "left": "Links",
+          "right": "Rechts"
+        }
       },
-      "age_mode": {"name": "Altersmodus"},
+      "age_mode": {
+        "name": "Altersmodus"
+      },
       "language": {
         "name": "Boxsprache",
-        "state": {"de": "Deutsch", "en": "Englisch", "en-us": "Englisch (US)", "fr": "Französisch"}
+        "state": {
+          "de": "Deutsch",
+          "en": "Englisch",
+          "en-us": "Englisch (US)",
+          "fr": "Französisch"
+        }
       }
     },
     "switch": {
-      "skipping": {"name": "Klappsen zum Überspringen"},
-      "scrubbing": {"name": "Neigen zum Zurück- und Vorspulen"},
-      "offline_mode": {"name": "Offline-Modus"},
-      "accelerometer": {"name": "Kippen & Klopfen"},
-      "private": {"name": "Nur in diesem Haushalt abspielen"},
-      "live": {"name": "Live-Funktion"},
-      "shuffle_on_swap": {"name": "Beim Wechsel mischen"},
-      "lock_household": {"name": "Im Haushalt sperren"}
+      "skipping": {
+        "name": "Klappsen zum Überspringen"
+      },
+      "scrubbing": {
+        "name": "Neigen zum Zurück- und Vorspulen"
+      },
+      "offline_mode": {
+        "name": "Offline-Modus"
+      },
+      "accelerometer": {
+        "name": "Kippen & Klopfen"
+      },
+      "private": {
+        "name": "Nur in diesem Haushalt abspielen"
+      },
+      "live": {
+        "name": "Live-Funktion"
+      },
+      "shuffle_on_swap": {
+        "name": "Beim Wechsel mischen"
+      },
+      "lock_household": {
+        "name": "Im Haushalt sperren"
+      }
     },
     "button": {
-      "refresh_all": {"name": "Alle aktualisieren"},
-      "clear_chapters": {"name": "Alle Kapitel löschen"},
-      "sort_by_title": {"name": "Nach Titel sortieren"},
-      "sort_by_filename": {"name": "Nach Dateiname sortieren"},
-      "sort_by_date": {"name": "Nach Datum sortieren"},
-      "sort_by_random": {"name": "Kapitel mischen"},
-      "refresh": {"name": "Aktualisieren"},
-      "factory_reset": {"name": "Auf Werkseinstellungen zurücksetzen"},
-      "remove_tune": {"name": "Tune entfernen"}
+      "refresh_all": {
+        "name": "Alle aktualisieren"
+      },
+      "clear_chapters": {
+        "name": "Alle Kapitel löschen"
+      },
+      "sort_by_title": {
+        "name": "Nach Titel sortieren"
+      },
+      "sort_by_filename": {
+        "name": "Nach Dateiname sortieren"
+      },
+      "sort_by_date": {
+        "name": "Nach Datum sortieren"
+      },
+      "sort_by_random": {
+        "name": "Kapitel mischen"
+      },
+      "refresh": {
+        "name": "Aktualisieren"
+      },
+      "factory_reset": {
+        "name": "Auf Werkseinstellungen zurücksetzen"
+      },
+      "remove_tune": {
+        "name": "Tune entfernen"
+      }
     },
     "image": {
-      "toniebox_image": {"name": "Bild"}
+      "toniebox_image": {
+        "name": "Bild"
+      }
     },
     "binary_sensor": {
-      "online": {"name": "Online"},
-      "led_active": {"name": "LED aktiv"},
-      "currently_active": {"name": "Gerade aktiv"},
-      "locked_household": {"name": "Im Haushalt gesperrt"},
-      "transcoding_active": {"name": "Transkodierung aktiv"},
-      "charging": {"name": "Wird geladen"},
-      "headphones_connected": {"name": "Verbunden"},
-      "sleeptimer_active": {"name": "Schlaftimer aktiv"}
+      "online": {
+        "name": "Online"
+      },
+      "led_active": {
+        "name": "LED aktiv"
+      },
+      "currently_active": {
+        "name": "Gerade aktiv"
+      },
+      "locked_household": {
+        "name": "Im Haushalt gesperrt"
+      },
+      "transcoding_active": {
+        "name": "Transkodierung aktiv"
+      },
+      "charging": {
+        "name": "Wird geladen"
+      },
+      "headphones_connected": {
+        "name": "Verbunden"
+      },
+      "sleeptimer_active": {
+        "name": "Schlaftimer aktiv"
+      }
     }
   },
   "common": {

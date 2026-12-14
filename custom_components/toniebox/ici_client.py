@@ -69,6 +69,10 @@ class TonieboxIciClient:
         # Auth rejections since the last successful CONNECT. The first one is
         # usually just the expired token paho auto-reconnected with.
         self._auth_failures = 0
+        # True once a connection problem was logged as a warning: further
+        # failures of the same outage go to debug, and the next successful
+        # CONNECT is logged once as "restored" (log-when-unavailable).
+        self._problem_logged = False
 
     @property
     def connected(self) -> bool:
@@ -176,7 +180,7 @@ class TonieboxIciClient:
         publish was handed to paho, False if we're not connected.
         """
         if not self._client or not self._connected:
-            _LOGGER.warning("ICI not connected — cannot send command %s", command_type)
+            _LOGGER.debug("ICI not connected — cannot send command %s", command_type)
             return False
         topic = f"external/toniebox/{mac}/app-control/{command_type}"
         try:
@@ -219,7 +223,12 @@ class TonieboxIciClient:
             self._connected = True
             self._auth_failed = False
             self._auth_failures = 0
-            _LOGGER.info("ICI MQTT connected")
+            if self._problem_logged:
+                self._problem_logged = False
+                _LOGGER.info("ICI MQTT connection restored")
+            else:
+                # Reconnects with a fresh token happen every few minutes.
+                _LOGGER.debug("ICI MQTT connected")
             self._subscribe_all(client)
         elif rc_str in self._AUTH_FAILURE_CODES:
             self._connected = False
@@ -234,9 +243,10 @@ class TonieboxIciClient:
                         rc_str,
                     )
                 else:
-                    _LOGGER.warning(
+                    self._log_problem(
                         "ICI MQTT authentication failed (%s) even after a token "
-                        "refresh. Reconnection suspended until the next token refresh.",
+                        "refresh. Live updates are paused and resume with the "
+                        "next token refresh.",
                         rc_str,
                     )
                 # Synchronously tell paho to stop retrying — calling disconnect()
@@ -249,7 +259,15 @@ class TonieboxIciClient:
                     )
         else:
             self._connected = False
-            _LOGGER.warning("ICI MQTT connection failed: %s", rc_str)
+            self._log_problem("ICI MQTT connection failed: %s", rc_str)
+
+    def _log_problem(self, msg: str, *args: Any) -> None:
+        """Log a connection problem as a warning once per outage, then debug."""
+        if self._problem_logged:
+            _LOGGER.debug(msg, *args)
+            return
+        self._problem_logged = True
+        _LOGGER.warning(msg, *args)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
         self._connected = False

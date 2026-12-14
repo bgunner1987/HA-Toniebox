@@ -7,12 +7,12 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN, TONIEBOX_ONLINE_TIMEOUT_MINUTES, is_tng_box
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity
+from .const import TONIEBOX_ONLINE_TIMEOUT_MINUTES, is_tng_box
 from .content_tonie import (
     ContentTonieActiveBinarySensor,
     ContentTonieLockBinarySensor,
@@ -22,11 +22,14 @@ from .content_tonie import (
 )
 from .device_info import toniebox_device_info, headphones_device_info, forget_removed_ids
 
+# Coordinator-based and read-only: no limit needed.
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -94,7 +97,7 @@ async def async_setup_entry(
 
 # ── Toniebox binary sensors ───────────────────────────────────────────────────
 
-class _TbBin(CoordinatorEntity, BinarySensorEntity):
+class _TbBin(TonieboxEntity, BinarySensorEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, hh_id, tb_id):

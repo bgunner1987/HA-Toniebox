@@ -2,111 +2,133 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
-import aiohttp
 import voluptuous as vol
 
-from homeassistant import config_entries
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
-from .const import DOMAIN, CONF_USERNAME, CONF_PASSWORD
-from .tonie_client import TonieCloudClient, TonieCloudAuthError
+from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
+from .tonie_client import TonieCloudAPIError, TonieCloudAuthError, TonieCloudClient
 
 _LOGGER = logging.getLogger(__name__)
 
+_PASSWORD_SELECTOR = TextSelector(
+    TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
+)
+
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_USERNAME): str,
-        vol.Required(CONF_PASSWORD): str,
+        vol.Required(CONF_USERNAME): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
+        ),
+        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
     }
 )
 
+STEP_REAUTH_DATA_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR})
 
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate credentials by attempting a real login to the Tonie Cloud."""
-    session = async_get_clientsession(hass)
-    client = TonieCloudClient(data[CONF_USERNAME], data[CONF_PASSWORD], session)
 
-    # Raises TonieCloudAuthError on bad credentials
+async def validate_input(hass: HomeAssistant, username: str, password: str) -> str:
+    """Log in to the Tonie Cloud and return the account's display name.
+
+    Raises TonieCloudAuthError on bad credentials and TonieCloudAPIError when
+    the cloud cannot be reached.
+    """
+    client = TonieCloudClient(username, password, async_get_clientsession(hass))
     await client.authenticate()
-
     try:
         me = await client.get_me()
-        display_name = me.get("email", data[CONF_USERNAME])
-    except Exception:
-        display_name = data[CONF_USERNAME]
-
-    return {"title": f"Toniebox ({display_name})"}
+    except Exception:  # noqa: BLE001 - the name is cosmetic only
+        return username
+    return me.get("email") or username
 
 
-class TonieboxConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class TonieboxConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Toniebox."""
 
     VERSION = 1
 
+    async def _async_validate(
+        self, username: str, password: str
+    ) -> tuple[str | None, dict[str, str]]:
+        """Validate credentials; return (display name, errors)."""
+        errors: dict[str, str] = {}
+        try:
+            return await validate_input(self.hass, username, password), errors
+        except TonieCloudAuthError:
+            errors["base"] = "invalid_auth"
+        except TonieCloudAPIError:
+            errors["base"] = "cannot_connect"
+        except Exception:
+            _LOGGER.exception("Unexpected error while logging in to the Tonie Cloud")
+            errors["base"] = "unknown"
+        return None, errors
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Handle the initial step."""
+    ) -> ConfigFlowResult:
+        """Ask for the Tonies account credentials."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            try:
-                info = await validate_input(self.hass, user_input)
-
-            except TonieCloudAuthError as err:
-                _LOGGER.warning("Toniebox auth failed: %s", err)
-                errors["base"] = "invalid_auth"
-
-            except aiohttp.ClientConnectorError:
-                errors["base"] = "cannot_connect"
-
-            except Exception as err:
-                _LOGGER.exception("Unexpected error during Toniebox setup: %s", err)
-                errors["base"] = "unknown"
-
-            else:
-                await self.async_set_unique_id(user_input[CONF_USERNAME].lower())
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=info["title"], data=user_input)
+            username = user_input[CONF_USERNAME].strip()
+            await self.async_set_unique_id(username.lower())
+            self._abort_if_unique_id_configured()
+            display_name, errors = await self._async_validate(
+                username, user_input[CONF_PASSWORD]
+            )
+            if not errors:
+                return self.async_create_entry(
+                    title=f"Toniebox ({display_name})",
+                    data={
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: user_input[CONF_PASSWORD],
+                    },
+                )
 
         return self.async_show_form(
             step_id="user",
-            data_schema=STEP_USER_DATA_SCHEMA,
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_USER_DATA_SCHEMA,
+                {CONF_USERNAME: user_input[CONF_USERNAME]} if user_input else None,
+            ),
             errors=errors,
         )
 
-    async def async_step_reauth(self, entry_data: dict[str, Any]) -> FlowResult:
-        """Handle re-authentication."""
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Start re-authentication after the Tonie Cloud rejected the login."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Confirm re-authentication."""
+    ) -> ConfigFlowResult:
+        """Ask for the new password of the configured account."""
+        entry = self._get_reauth_entry()
+        username = entry.data[CONF_USERNAME]
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            try:
-                await validate_input(self.hass, user_input)
-            except TonieCloudAuthError:
-                errors["base"] = "invalid_auth"
-            except Exception:
-                errors["base"] = "unknown"
-            else:
-                entry = self.hass.config_entries.async_get_entry(
-                    self.context["entry_id"]
+            _, errors = await self._async_validate(username, user_input[CONF_PASSWORD])
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}
                 )
-                self.hass.config_entries.async_update_entry(entry, data=user_input)
-                await self.hass.config_entries.async_reload(self.context["entry_id"])
-                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=STEP_USER_DATA_SCHEMA,
+            data_schema=STEP_REAUTH_DATA_SCHEMA,
+            description_placeholders={"username": username},
             errors=errors,
         )

@@ -1,5 +1,33 @@
 [
   {
+    "version": "4.2.0",
+    "date": "2026-12-14",
+    "changes": {
+      "fixed": [
+        "Gerätezuordnung nutzt async_get_device_by_identifier statt des veralteten async_get_device(identifiers=…), das ab Home Assistant 2027.8 nicht mehr funktioniert",
+        "Start ohne 'Setup of … platform toniebox is taking over 10 seconds': die Daten werden einmal per async_config_entry_first_refresh geholt, media_player und image legen ihre Entitäten nur noch aus diesen Daten an (kein update_before_add, kein eigener Cloud-Aufruf mehr in image)",
+        "Cloud-Ausfälle (DNS, Zeitüberschreitung, HTTP 5xx bei api.prod.tcs.toys oder login.tonies.com) melden jetzt UpdateFailed: Entitäten werden nicht verfügbar, das Log meldet den Ausfall einmal und die Rückkehr einmal statt bei jedem Abruf 'Could not fetch households'",
+        "Ein 503 oder Netzwerkfehler bei login.tonies.com startete fälschlich die erneute Anmeldung; nur eine echte Ablehnung (HTTP 400/401) löst sie noch aus",
+        "Beim Einrichten wurde eine abgelehnte Anmeldung als 'nicht bereit' behandelt statt die erneute Anmeldung zu starten",
+        "ICI-Live-Updates überdeckten einen Cloud-Ausfall und setzten den Abruf-Zeitplan zurück",
+        "ICI-MQTT: Warnungen erscheinen nur noch einmal pro Unterbrechung, die Wiederverbindung nach einem Token-Refresh wird einmal als 'restored' gemeldet",
+        "Schalter im Offline-Modus waren auch bei Cloud-Ausfall immer verfügbar; Schreibversuche melden jetzt einen verständlichen Fehler",
+        "Schalter setzen ihren Zustand zurück, wenn die Cloud die Änderung ablehnt",
+        "Creative-Tonie-Player: 'Medien durchsuchen' warf NotImplementedError und zeigt jetzt die Kapitel"
+      ],
+      "changed": [
+        "Aufbau nach der Integration Quality Scale (Bronze und Silver): Coordinator in coordinator.py, Basis-Entität in entity.py, Actions in services.py (in async_setup registriert), entry.runtime_data, PARALLEL_UPDATES je Plattform",
+        "Fehler von Actions und Entitäten sind übersetzte ServiceValidationError/HomeAssistantError statt Log-Einträge",
+        "Erneute Anmeldung fragt nur noch nach dem Passwort; Einrichtungsfelder haben Beschreibungen",
+        "Zeitlimit von 30 Sekunden für alle Cloud-Anfragen",
+        "README: Einrichtungsparameter, Verhalten bei Ausfällen und Entfernen der Integration beschrieben; quality_scale.yaml dokumentiert den Stand der Regeln"
+      ],
+      "added": [
+        "Testsuite (122 Tests, rund 98 % Abdeckung) und GitHub-Workflow 'Tests'"
+      ]
+    }
+  },
+  {
     "version": "4.1.0",
     "date": "2026-11-02",
     "changes": {

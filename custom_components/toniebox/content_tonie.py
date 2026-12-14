@@ -25,8 +25,8 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import callback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .entity import TonieboxEntity, cloud_action
 from .device_info import content_tonie_device_info, disc_device_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ _LANGUAGES = ["de", "en", "en-us", "fr"]
 
 # ── Base ──────────────────────────────────────────────────────────────────────
 
-class _CTBase(CoordinatorEntity):
+class _CTBase(TonieboxEntity):
     """Base for all Content Tonie entities."""
     _attr_has_entity_name = True
 
@@ -251,6 +251,7 @@ class ContentTonieLockSwitch(_CTBase, SwitchEntity):
             return self._optimistic_state
         return bool(self._ct.get("locked", False))
 
+    @cloud_action
     async def async_turn_on(self, **kw) -> None:
         self._optimistic_state = True
         self.async_write_ha_state()
@@ -259,6 +260,7 @@ class ContentTonieLockSwitch(_CTBase, SwitchEntity):
         )
         await self.coordinator.async_request_refresh()
 
+    @cloud_action
     async def async_turn_off(self, **kw) -> None:
         self._optimistic_state = False
         self.async_write_ha_state()
@@ -280,6 +282,7 @@ class ContentTonieTuneRemoveButton(_CTBase, ButtonEntity):
         super().__init__(coordinator, hh_id, ct_id)
         self._attr_unique_id = f"content_{ct_id}_remove_tune"
 
+    @cloud_action
     async def async_press(self) -> None:
         await self.coordinator.client.delete_tonie_tune(self._hh_id, self._ct_id)
         await self.coordinator.async_request_refresh()
@@ -315,8 +318,9 @@ class ContentTonieLanguageSelect(_CTBase, SelectEntity):
     @property
     def available(self) -> bool:
         # Only meaningful when the API returns a language field
-        return self._ct.get("language") is not None
+        return super().available and self._ct.get("language") is not None
 
+    @cloud_action
     async def async_select_option(self, option: str) -> None:
         self._optimistic = option
         self.async_write_ha_state()
@@ -328,7 +332,7 @@ class ContentTonieLanguageSelect(_CTBase, SelectEntity):
 
 # ── Content Disc entities ─────────────────────────────────────────────────────
 
-class _DiscBase(CoordinatorEntity):
+class _DiscBase(TonieboxEntity):
     """Base for all Content Disc entities."""
     _attr_has_entity_name = True
 
@@ -465,6 +469,7 @@ class DiscLockSwitch(_DiscBase, SwitchEntity):
             return self._optimistic_state
         return bool(self._disc.get("locked", False))
 
+    @cloud_action
     async def async_turn_on(self, **kw) -> None:
         self._optimistic_state = True
         self.async_write_ha_state()
@@ -473,6 +478,7 @@ class DiscLockSwitch(_DiscBase, SwitchEntity):
         )
         await self.coordinator.async_request_refresh()
 
+    @cloud_action
     async def async_turn_off(self, **kw) -> None:
         self._optimistic_state = False
         self.async_write_ha_state()

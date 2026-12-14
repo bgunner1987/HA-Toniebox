@@ -5,16 +5,18 @@ import logging
 from dataclasses import dataclass
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity, cloud_action
 from .content_tonie import ContentTonieLanguageSelect
 from .device_info import toniebox_device_info, forget_removed_ids
 
 _LOGGER = logging.getLogger(__name__)
+
+# Send one action at a time to the Tonie Cloud / ICI broker.
+PARALLEL_UPDATES = 1
 
 
 @dataclass(frozen=True)
@@ -90,9 +92,9 @@ _TB_SELECTS: list[_TbSelectDesc] = [
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -136,7 +138,7 @@ async def async_setup_entry(
 
 # ── Toniebox enum selects ─────────────────────────────────────────────────────
 
-class TonieboxSelect(CoordinatorEntity, SelectEntity):
+class TonieboxSelect(TonieboxEntity, SelectEntity):
     """A writable enum setting of a Toniebox."""
 
     _attr_has_entity_name = True
@@ -178,6 +180,7 @@ class TonieboxSelect(CoordinatorEntity, SelectEntity):
             return str(val)
         return self._desc.default if self._desc.default else self._desc.options[0]
 
+    @cloud_action
     async def async_select_option(self, option: str) -> None:
         self._optimistic = option
         self.async_write_ha_state()

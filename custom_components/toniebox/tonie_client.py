@@ -24,6 +24,12 @@ _TOKEN_URL = "https://login.tonies.com/auth/realms/tonies/protocol/openid-connec
 _API_BASE = "https://api.prod.tcs.toys/v2"
 _CLIENT_ID = "meine-tonies"
 _TOKEN_REFRESH_BUFFER = 60
+# Upper bound for a single cloud request. Without it a hanging DNS lookup or a
+# stalled connection would block a poll for aiohttp's default of 5 minutes.
+_REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
+# Status codes the login endpoint uses for rejected credentials. Anything else
+# (5xx, 429, ...) is an outage on the Tonies side and must not trigger reauth.
+_AUTH_REJECTED_STATUSES = frozenset({400, 401})
 
 # Supported audio content types by file extension
 _AUDIO_CONTENT_TYPES: dict[str, str] = {
@@ -38,11 +44,19 @@ _AUDIO_CONTENT_TYPES: dict[str, str] = {
 
 
 class TonieCloudAuthError(Exception):
-    """Raised when authentication fails."""
+    """Raised when the Tonie Cloud rejects the credentials."""
 
 
 class TonieCloudAPIError(Exception):
     """Raised on API errors."""
+
+
+class TonieCloudConnectionError(TonieCloudAPIError):
+    """Raised when the Tonie Cloud cannot be reached or answers with an outage.
+
+    Covers DNS failures, timeouts and 5xx answers of the login endpoint. Unlike
+    TonieCloudAuthError this is transient: the credentials may well be valid.
+    """
 
 
 class TonieCloudClient:
@@ -124,12 +138,17 @@ class TonieCloudClient:
                 _TOKEN_URL,
                 data=data,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=_REQUEST_TIMEOUT,
             ) as resp:
-                if resp.status == 401:
-                    raise TonieCloudAuthError("Invalid credentials.")
-                if resp.status != 200:
+                if resp.status in _AUTH_REJECTED_STATUSES:
                     body = await resp.text()
-                    raise TonieCloudAuthError(f"Auth failed ({resp.status}): {body}")
+                    raise TonieCloudAuthError(
+                        f"Invalid credentials ({resp.status}): {body[:200]}"
+                    )
+                if resp.status != 200:
+                    raise TonieCloudConnectionError(
+                        f"Tonies login unavailable (HTTP {resp.status})"
+                    )
                 token_data = await resp.json()
                 self._access_token = token_data["access_token"]
                 self._refresh_token = token_data.get("refresh_token")
@@ -137,8 +156,10 @@ class TonieCloudClient:
                 self._token_expires_at = time.monotonic() + expires_in
                 _LOGGER.debug("Authenticated, token valid for %ss", expires_in)
                 self._notify_token_listeners()
-        except aiohttp.ClientError as err:
-            raise TonieCloudAuthError(f"Network error: {err}") from err
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise TonieCloudConnectionError(
+                f"Tonies login not reachable: {err!r}"
+            ) from err
 
     async def async_refresh_token(self) -> None:
         """Force a token refresh now (e.g. after an ICI MQTT auth failure)."""
@@ -158,6 +179,7 @@ class TonieCloudClient:
                 _TOKEN_URL,
                 data=data,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                timeout=_REQUEST_TIMEOUT,
             ) as resp:
                 if resp.status != 200:
                     await self.authenticate()
@@ -168,7 +190,7 @@ class TonieCloudClient:
                 expires_in = token_data.get("expires_in", 300)
                 self._token_expires_at = time.monotonic() + expires_in
                 self._notify_token_listeners()
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, TimeoutError):
             await self.authenticate()
 
     # ── HTTP helpers ──────────────────────────────────────────────────────────
@@ -180,10 +202,14 @@ class TonieCloudClient:
     async def _get(self, path: str) -> Any:
         await self._ensure_auth()
         url = f"{_API_BASE}{path}"
-        async with self._session.get(url, headers=self._auth_headers) as resp:
+        async with self._session.get(
+            url, headers=self._auth_headers, timeout=_REQUEST_TIMEOUT
+        ) as resp:
             if resp.status == 401:
                 await self.authenticate()
-                async with self._session.get(url, headers=self._auth_headers) as r2:
+                async with self._session.get(
+                    url, headers=self._auth_headers, timeout=_REQUEST_TIMEOUT
+                ) as r2:
                     r2.raise_for_status()
                     return await r2.json()
             resp.raise_for_status()
@@ -196,6 +222,7 @@ class TonieCloudClient:
             url,
             json=payload or {},
             headers={**self._auth_headers, "Content-Type": "application/json"},
+            timeout=_REQUEST_TIMEOUT,
         ) as resp:
             resp.raise_for_status()
             try:
@@ -210,6 +237,7 @@ class TonieCloudClient:
             url,
             json=payload,
             headers={**self._auth_headers, "Content-Type": "application/json"},
+            timeout=_REQUEST_TIMEOUT,
         ) as resp:
             resp.raise_for_status()
             try:
@@ -224,6 +252,7 @@ class TonieCloudClient:
             url,
             json=payload,
             headers={**self._auth_headers, "Content-Type": "application/json"},
+            timeout=_REQUEST_TIMEOUT,
         ) as resp:
             resp.raise_for_status()
             try:
@@ -234,7 +263,9 @@ class TonieCloudClient:
     async def _delete(self, path: str) -> None:
         await self._ensure_auth()
         url = f"{_API_BASE}{path}"
-        async with self._session.delete(url, headers=self._auth_headers) as resp:
+        async with self._session.delete(
+            url, headers=self._auth_headers, timeout=_REQUEST_TIMEOUT
+        ) as resp:
             resp.raise_for_status()
 
     # ── GraphQL ───────────────────────────────────────────────────────────────
@@ -254,6 +285,7 @@ class TonieCloudClient:
             url,
             json=payload,
             headers={**self._auth_headers, "Content-Type": "application/json"},
+            timeout=_REQUEST_TIMEOUT,
         ) as resp:
             if resp.status == 401:
                 await self.authenticate()
@@ -261,10 +293,11 @@ class TonieCloudClient:
                     url,
                     json=payload,
                     headers={**self._auth_headers, "Content-Type": "application/json"},
+                    timeout=_REQUEST_TIMEOUT,
                 ) as r2:
                     r2.raise_for_status()
                     return await r2.json()
-            if not resp.ok:
+            if resp.status >= 400:
                 body = await resp.text()
                 _LOGGER.debug(
                     "GraphQL HTTP %s — body: %.500s", resp.status, body

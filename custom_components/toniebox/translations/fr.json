@@ -7,14 +7,20 @@
         "data": {
           "username": "Adresse e-mail",
           "password": "Mot de passe"
+        },
+        "data_description": {
+          "username": "L'adresse e-mail de votre compte Tonies (celle que vous utilisez dans l'application Tonies).",
+          "password": "Le mot de passe de votre compte Tonies."
         }
       },
       "reauth_confirm": {
         "title": "Reconnexion à Toniebox",
-        "description": "Votre session a expiré. Veuillez saisir vos identifiants à nouveau.",
+        "description": "Le cloud Toniebox a refusé le mot de passe enregistré pour {username}. Veuillez saisir le mot de passe actuel.",
         "data": {
-          "username": "Adresse e-mail",
           "password": "Mot de passe"
+        },
+        "data_description": {
+          "password": "Le mot de passe actuel de votre compte Tonies."
         }
       }
     },
@@ -26,6 +32,44 @@
     "abort": {
       "already_configured": "Ce compte Toniebox est déjà configuré.",
       "reauth_successful": "La reconnexion a réussi."
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Le cloud Toniebox a refusé la connexion. Veuillez réauthentifier l'intégration Toniebox."
+    },
+    "cannot_connect": {
+      "message": "Le cloud Toniebox est injoignable : {error}"
+    },
+    "update_failed": {
+      "message": "Le cloud Toniebox est injoignable : {error}"
+    },
+    "cloud_request_failed": {
+      "message": "La requête au cloud Toniebox a échoué : {error}"
+    },
+    "ici_not_connected": {
+      "message": "La commande « {command} » n'a pas pu être envoyée, car la connexion en direct (ICI) avec la Toniebox n'est pas établie. Réessayez dans un instant."
+    },
+    "entry_not_loaded": {
+      "message": "L'intégration Toniebox n'est pas chargée."
+    },
+    "entity_not_found": {
+      "message": "{entity_id} n'est pas une entité de l'intégration Toniebox."
+    },
+    "not_a_creative_tonie": {
+      "message": "{entity_id} n'appartient à aucun Creative Tonie."
+    },
+    "not_a_toniebox": {
+      "message": "{entity_id} n'appartient à aucune Toniebox."
+    },
+    "not_tng": {
+      "message": "{entity_id} ne prend pas en charge cette action. Elle n'est disponible qu'avec la Toniebox 2."
+    },
+    "file_not_found": {
+      "message": "Le fichier {file_path} n'existe pas."
+    },
+    "offline_mode_read_only": {
+      "message": "Le mode hors ligne ne peut être modifié que sur la Toniebox elle-même, pas via le cloud."
     }
   },
   "services": {
@@ -215,22 +259,46 @@
       "current_tonie_id": {
         "name": "ID figurine actuelle"
       },
-      "battery": {"name": "Batterie actuelle"},
-      "battery_status": {"name": "État actuel de la batterie"},
-      "last_battery": {"name": "Dernière batterie"},
-      "last_battery_status": {"name": "Dernier état de la batterie"},
-      "last_online": {"name": "Dernière connexion"},
-      "audio_output": {"name": "Sortie audio"},
-      "headphones_battery": {"name": "Batterie des écouteurs"},
-      "headphones_color": {"name": "Couleur"}
+      "battery": {
+        "name": "Batterie actuelle"
+      },
+      "battery_status": {
+        "name": "État actuel de la batterie"
+      },
+      "last_battery": {
+        "name": "Dernière batterie"
+      },
+      "last_battery_status": {
+        "name": "Dernier état de la batterie"
+      },
+      "last_online": {
+        "name": "Dernière connexion"
+      },
+      "audio_output": {
+        "name": "Sortie audio"
+      },
+      "headphones_battery": {
+        "name": "Batterie des écouteurs"
+      },
+      "headphones_color": {
+        "name": "Couleur"
+      }
     },
     "image": {
-      "toniebox_image": {"name": "Image"}
+      "toniebox_image": {
+        "name": "Image"
+      }
     },
     "binary_sensor": {
-      "charging": {"name": "En charge"},
-      "headphones_connected": {"name": "Connecté"},
-      "sleeptimer_active": {"name": "Minuteur de veille actif"}
+      "charging": {
+        "name": "En charge"
+      },
+      "headphones_connected": {
+        "name": "Connecté"
+      },
+      "sleeptimer_active": {
+        "name": "Minuteur de veille actif"
+      }
     },
     "number": {
       "lightring_brightness": {

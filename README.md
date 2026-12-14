@@ -98,6 +98,28 @@ Restart Home Assistant.
 
 Enter the email address and password of your Toniebox account (the same credentials as in the [Toniebox app](https://tonies.com) or on [my.tonies.com](https://my.tonies.com)).
 
+| Parameter | Description |
+|---|---|
+| **Email** | Email address of your tonies account. It identifies the account, so each account can be added only once. |
+| **Password** | Password of that account. The integration checks the login before the entry is created. If you change the password later, Home Assistant asks you to re-authenticate under **Settings → Devices & Services** and only needs the new password. |
+
+The integration has no further options. All Tonieboxes, Creative Tonies and households of the account are added automatically.
+
+### Data updates and cloud outages
+
+- The integration reads all data from the tonies cloud **once at startup** and then **every 5 minutes**. Toniebox 2 (TNG) devices additionally send live updates (playback, volume, placed figure) through the real-time ICI channel.
+- If the tonies cloud is unreachable (network error, timeout, HTTP 5xx), the entities become **unavailable** until the next successful update. The log gets **one** error when the outage starts and **one** info message when the connection is back, not one message per attempt.
+- If the live channel is interrupted, it is rebuilt automatically, also after the access token has been renewed. You will see at most one warning per interruption.
+- If the password is rejected, Home Assistant starts the re-authentication instead of retrying forever.
+
+---
+
+## Removal
+
+1. Go to **Settings → Devices & Services → Toniebox**, open the three-dot menu of the entry and choose **Delete**. This removes all devices and entities of the account. Your tonies account and the content of your Creative Tonies stay unchanged.
+2. Optional: remove the integration files. In the Marketplace / HACS open **Toniebox** and choose **Remove**; after a manual installation delete the folder `/config/custom_components/toniebox/`.
+3. Restart Home Assistant.
+
 ---
 
 ## Device Hierarchy
@@ -641,6 +663,28 @@ Home Assistant neu starten.
 > Falls der Button nicht funktioniert: **Einstellungen → Geräte & Dienste → Integration hinzufügen** und nach **Toniebox** suchen.
 
 E-Mail-Adresse und Passwort des Toniebox-Kontos eingeben (dieselben Zugangsdaten wie in der [Toniebox App](https://tonies.com) oder auf [my.tonies.com](https://my.tonies.com)).
+
+| Parameter | Beschreibung |
+|---|---|
+| **E-Mail** | E-Mail-Adresse deines tonies-Kontos. Sie kennzeichnet das Konto, jedes Konto lässt sich deshalb nur einmal hinzufügen. |
+| **Passwort** | Passwort dieses Kontos. Die Integration prüft die Anmeldung, bevor der Eintrag angelegt wird. Änderst du das Passwort später, bittet Home Assistant unter **Einstellungen → Geräte & Dienste** um eine erneute Anmeldung und fragt nur nach dem neuen Passwort. |
+
+Weitere Optionen gibt es nicht. Alle Tonieboxen, Creative Tonies und Haushalte des Kontos werden automatisch angelegt.
+
+### Datenaktualisierung und Cloud-Ausfälle
+
+- Die Integration liest alle Daten **einmal beim Start** und danach **alle 5 Minuten** aus der tonies-Cloud. Die Toniebox 2 (TNG) schickt zusätzlich Live-Updates (Wiedergabe, Lautstärke, aufgelegte Figur) über den Echtzeitkanal ICI.
+- Ist die tonies-Cloud nicht erreichbar (Netzwerkfehler, Zeitüberschreitung, HTTP 5xx), werden die Entitäten bis zur nächsten erfolgreichen Abfrage **nicht verfügbar**. Im Log steht dann **ein** Fehler beim Ausfall und **eine** Info-Meldung, sobald die Verbindung wieder steht, nicht eine Meldung pro Versuch.
+- Bricht der Echtzeitkanal ab, baut die Integration ihn selbst wieder auf, auch nach einer Erneuerung des Zugriffstokens. Pro Unterbrechung erscheint höchstens eine Warnung.
+- Wird das Passwort abgelehnt, startet Home Assistant die erneute Authentifizierung, statt endlos weiter zu versuchen.
+
+---
+
+## Entfernen
+
+1. **Einstellungen → Geräte & Dienste → Toniebox** öffnen, beim Eintrag das Drei-Punkte-Menü öffnen und **Löschen** wählen. Damit verschwinden alle Geräte und Entitäten des Kontos. Dein tonies-Konto und die Inhalte deiner Creative Tonies bleiben unverändert.
+2. Optional die Dateien der Integration entfernen: im Marketplace / in HACS **Toniebox** öffnen und **Entfernen** wählen; nach einer manuellen Installation den Ordner `/config/custom_components/toniebox/` löschen.
+3. Home Assistant neu starten.
 
 ---
 

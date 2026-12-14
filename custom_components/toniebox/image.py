@@ -7,15 +7,17 @@ from datetime import datetime, timezone
 import httpx
 
 from homeassistant.components.image import ImageEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity
 from .device_info import toniebox_device_info
 
 _LOGGER = logging.getLogger(__name__)
+
+# Coordinator-based and read-only: no limit needed.
+PARALLEL_UPDATES = 0
 
 # bleColorId → CDN preview thumbnail. Fallback only: Tonies moves these CDN
 # paths without notice (yellow already returns 403), so the thumbnails from
@@ -40,36 +42,26 @@ BLE_COLOR_NAMES: dict[int, str] = {
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
-    entities: list = []
-
-    previews: dict[int, str] = {}
-    try:
-        for item in await coordinator.client.get_box_item_previews():
-            color_id = item.get("bleColorId")
-            thumbnail = item.get("thumbnail")
-            if isinstance(color_id, int) and thumbnail:
-                previews[color_id] = thumbnail
-    except Exception:
-        _LOGGER.debug("Could not fetch Toniebox item previews", exc_info=True)
-
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for tb_id in hh.get("tonieboxes", {}):
-            entities.append(TonieboxImage(coordinator, hh_id, tb_id, previews))
-
-    async_add_entities(entities)
+    coordinator = entry.runtime_data
+    # The preview thumbnails were fetched once by the coordinator during the
+    # first refresh, so setting up this platform needs no network request.
+    async_add_entities(
+        TonieboxImage(coordinator, hh_id, tb_id, coordinator.box_previews)
+        for hh_id, hh in coordinator.data.get("households", {}).items()
+        for tb_id in hh.get("tonieboxes", {})
+    )
 
 
-class TonieboxImage(CoordinatorEntity, ImageEntity):
+class TonieboxImage(TonieboxEntity, ImageEntity):
     """Preview image of a Toniebox based on its color (bleColorId)."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "toniebox_image"
 
     def __init__(self, coordinator, hh_id, tb_id, previews: dict[int, str]):
-        CoordinatorEntity.__init__(self, coordinator)
+        TonieboxEntity.__init__(self, coordinator)
         ImageEntity.__init__(self, coordinator.hass)
         self._hh_id = hh_id
         self._tb_id = tb_id

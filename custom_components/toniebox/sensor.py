@@ -4,14 +4,14 @@ from __future__ import annotations
 from datetime import timedelta
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, is_tng_box
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity
+from .const import is_tng_box
 from .content_tonie import (
     ContentTonieCurrentBoxSensor,
     ContentTonieChapterCountSensor,
@@ -28,11 +28,14 @@ from .device_info import (
     creative_tonie_device_info,
 )
 
+# Coordinator-based and read-only: no limit needed.
+PARALLEL_UPDATES = 0
+
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -152,7 +155,7 @@ async def async_setup_entry(
 
 # ── Base ──────────────────────────────────────────────────────────────────────
 
-class _Base(CoordinatorEntity, SensorEntity):
+class _Base(TonieboxEntity, SensorEntity):
     def __init__(self, coordinator):
         super().__init__(coordinator)
 

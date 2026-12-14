@@ -4,22 +4,26 @@ from __future__ import annotations
 import logging
 from homeassistant.core import callback
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity, cloud_action
 from .const import DOMAIN, is_tng_box
 from .content_tonie import ContentTonieLockSwitch, DiscLockSwitch
 from .device_info import toniebox_device_info, creative_tonie_device_info, forget_removed_ids
 
 _LOGGER = logging.getLogger(__name__)
 
+# Send one action at a time to the Tonie Cloud / ICI broker.
+PARALLEL_UPDATES = 1
+
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -98,7 +102,7 @@ async def async_setup_entry(
 
 # ── Base helpers ──────────────────────────────────────────────────────────────
 
-class _TbSwitch(CoordinatorEntity, SwitchEntity):
+class _TbSwitch(TonieboxEntity, SwitchEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, hh_id: str, tb_id: str) -> None:
@@ -125,10 +129,15 @@ class _TbSwitch(CoordinatorEntity, SwitchEntity):
         super()._handle_coordinator_update()
 
     async def _patch(self, payload: dict) -> None:
-        await self.coordinator.client.patch_toniebox(self._hh_id, self._tb_id, payload)
+        try:
+            await self.coordinator.client.patch_toniebox(self._hh_id, self._tb_id, payload)
+        except Exception:
+            # Don't keep showing a state the cloud never accepted.
+            self._optimistic_toggle(None)
+            raise
         await self.coordinator.async_request_refresh()
 
-    def _optimistic_toggle(self, new_state: bool) -> None:
+    def _optimistic_toggle(self, new_state: bool | None) -> None:
         self._optimistic_state = new_state
         self.async_write_ha_state()
 
@@ -152,10 +161,12 @@ class TonieboxSkippingSwitch(_TbSwitch):
         val = self._tb.get("skipping_enabled")
         return val if val is not None else True
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         self._optimistic_toggle(True)
         await self._patch({"skippingEnabled": True})
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         self._optimistic_toggle(False)
         await self._patch({"skippingEnabled": False})
@@ -177,10 +188,12 @@ class TonieboxScrubbingSwitch(_TbSwitch):
         val = self._tb.get("scrubbing_enabled")
         return val if val is not None else True
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         self._optimistic_toggle(True)
         await self._patch({"scrubbingEnabled": True})
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         self._optimistic_toggle(False)
         await self._patch({"scrubbingEnabled": False})
@@ -202,15 +215,15 @@ class TonieboxOfflineModeSwitch(_TbSwitch):
         return self._tb.get("offline_mode", False)
 
     # offlineMode is read-only in the API — switch is display-only
-    @property
-    def available(self) -> bool:
-        return True
-
     async def async_turn_on(self, **kw):
-        _LOGGER.warning("offlineMode is read-only via REST API and cannot be changed here.")
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="offline_mode_read_only"
+        )
 
     async def async_turn_off(self, **kw):
-        _LOGGER.warning("offlineMode is read-only via REST API and cannot be changed here.")
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="offline_mode_read_only"
+        )
 
 
 class TonieboxAccelerometerSwitch(_TbSwitch):
@@ -229,10 +242,12 @@ class TonieboxAccelerometerSwitch(_TbSwitch):
         val = self._tb.get("accelerometer_enabled")
         return val if val is not None else True
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         self._optimistic_toggle(True)
         await self._patch({"accelerometerEnabled": True})
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         self._optimistic_toggle(False)
         await self._patch({"accelerometerEnabled": False})
@@ -240,7 +255,7 @@ class TonieboxAccelerometerSwitch(_TbSwitch):
 
 # ── Creative Tonie switches ───────────────────────────────────────────────────
 
-class _TonieSwitch(CoordinatorEntity, SwitchEntity):
+class _TonieSwitch(TonieboxEntity, SwitchEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, hh_id: str, t_id: str) -> None:
@@ -267,7 +282,15 @@ class _TonieSwitch(CoordinatorEntity, SwitchEntity):
         super()._handle_coordinator_update()
 
     async def _patch(self, payload: dict) -> None:
-        await self.coordinator.client.patch_creative_tonie(self._hh_id, self._t_id, payload)
+        try:
+            await self.coordinator.client.patch_creative_tonie(
+                self._hh_id, self._t_id, payload
+            )
+        except Exception:
+            # Don't keep showing a state the cloud never accepted.
+            self._optimistic_state = None
+            self.async_write_ha_state()
+            raise
         await self.coordinator.async_request_refresh()
 
 
@@ -285,11 +308,13 @@ class ToniePrivateSwitch(_TonieSwitch):
             return self._optimistic_state
         return self._tonie.get("private", False)
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         self._optimistic_state = True
         self.async_write_ha_state()
         await self._patch({"private": True})
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         self._optimistic_state = False
         self.async_write_ha_state()
@@ -310,11 +335,13 @@ class TonieLiveSwitch(_TonieSwitch):
             return self._optimistic_state
         return self._tonie.get("live", False)
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         self._optimistic_state = True
         self.async_write_ha_state()
         await self._patch({"live": True})
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         self._optimistic_state = False
         self.async_write_ha_state()
@@ -339,10 +366,12 @@ class TonieShuffleOnSwapSwitch(_TonieSwitch):
     def is_on(self) -> bool:
         return self.coordinator.is_shuffle_enabled(self._t_id)
 
+    @cloud_action
     async def async_turn_on(self, **kw):
         await self.coordinator.async_set_shuffle_enabled(self._t_id, True)
         self.async_write_ha_state()
 
+    @cloud_action
     async def async_turn_off(self, **kw):
         await self.coordinator.async_set_shuffle_enabled(self._t_id, False)
         self.async_write_ha_state()
@@ -388,8 +417,10 @@ class BedtimeScheduleSwitch(_TbSwitch):
             raise
         await self.coordinator.async_request_refresh()
 
+    @cloud_action
     async def async_turn_on(self, **kwargs) -> None:
         await self._set(True)
 
+    @cloud_action
     async def async_turn_off(self, **kwargs) -> None:
         await self._set(False)

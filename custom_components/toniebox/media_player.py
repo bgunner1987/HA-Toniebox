@@ -12,19 +12,22 @@ from homeassistant.components.media_player import (
     MediaPlayerState,
     MediaType,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.translation import (
     async_get_cached_translations,
     async_get_translations,
 )
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity, cloud_action
 from .const import DOMAIN, ICI_VOLUME_MAX_LEVEL, is_tng_box
 from .device_info import creative_tonie_device_info, toniebox_device_info
 
 _LOGGER = logging.getLogger(__name__)
+
+# Send one action at a time to the Tonie Cloud / ICI broker.
+PARALLEL_UPDATES = 1
 
 # English fallbacks for the "common" translation strings (see translations/*.json).
 _DEFAULT_STRINGS = {
@@ -44,9 +47,9 @@ def _translate(hass: HomeAssistant, key: str, **placeholders: Any) -> str:
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     # Load the "common" strings so entities can translate runtime text.
     await async_get_translations(hass, hass.config.language, "common", {DOMAIN})
     entities: list = []
@@ -57,12 +60,15 @@ async def async_setup_entry(
         for tb_id in hh.get("tonieboxes", {}):
             entities.append(TonieboxPlayer(coordinator, hh_id, tb_id))
 
-    async_add_entities(entities, update_before_add=True)
+    # No update_before_add: the coordinator already holds fresh data from the
+    # first refresh, and update_before_add would make every entity trigger
+    # another full cloud poll that the platform setup has to wait for.
+    async_add_entities(entities)
 
 
 # ── Creative Tonie Player ─────────────────────────────────────────────────────
 
-class CreativeToniePlayer(CoordinatorEntity, MediaPlayerEntity):
+class CreativeToniePlayer(TonieboxEntity, MediaPlayerEntity):
     """Media player representing a Creative Tonie (chapters, cover art)."""
 
     _attr_has_entity_name = True
@@ -115,6 +121,37 @@ class CreativeToniePlayer(CoordinatorEntity, MediaPlayerEntity):
     def media_image_remotely_accessible(self) -> bool:
         return True
 
+    async def async_browse_media(
+        self, media_content_type: str | None = None, media_content_id: str | None = None
+    ) -> BrowseMedia:
+        """List the Tonie's chapters (read-only; a Creative Tonie can't play).
+
+        BROWSE_MEDIA was advertised without an implementation, so opening
+        "Browse media" for a Creative Tonie raised NotImplementedError.
+        """
+        children = [
+            BrowseMedia(
+                title=ch.get("title") or _translate(self.hass, "chapter_number", number=idx + 1),
+                media_class=MediaClass.TRACK,
+                media_content_type=MediaType.MUSIC,
+                media_content_id=f"chapter:{ch.get('id', idx)}",
+                can_play=False,
+                can_expand=False,
+            )
+            for idx, ch in enumerate(self._tonie.get("chapters", []))
+        ]
+        return BrowseMedia(
+            title=self._tonie.get("name") or _translate(self.hass, "chapters"),
+            media_class=MediaClass.DIRECTORY,
+            media_content_type="chapters",
+            media_content_id="chapters",
+            can_play=False,
+            can_expand=True,
+            children=children,
+            children_media_class=MediaClass.TRACK,
+            thumbnail=self._tonie.get("image_url"),
+        )
+
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         t = self._tonie
@@ -137,6 +174,7 @@ class CreativeToniePlayer(CoordinatorEntity, MediaPlayerEntity):
             ],
         }
 
+    @cloud_action
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs: Any
     ) -> None:
@@ -152,7 +190,7 @@ class CreativeToniePlayer(CoordinatorEntity, MediaPlayerEntity):
 
 # ── Toniebox Player ───────────────────────────────────────────────────────────
 
-class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
+class TonieboxPlayer(TonieboxEntity, MediaPlayerEntity):
     """Media player representing a physical Toniebox.
 
     Shows the currently placed Tonie and live playback position when available.
@@ -350,14 +388,17 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
 
     # ── Controls (published to the ICI broker, mirroring the Tonies app) ───────
 
+    @cloud_action
     async def async_media_play(self) -> None:
         if self._is_tng:
             self.coordinator.ici_playback_command(self._mac, "start")
 
+    @cloud_action
     async def async_media_pause(self) -> None:
         if self._is_tng:
             self.coordinator.ici_playback_command(self._mac, "pause")
 
+    @cloud_action
     async def async_media_next_track(self) -> None:
         if not self._is_tng:
             return
@@ -367,6 +408,7 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
                 self._mac, "setPosition", chapter=chapter + 1, ms=0
             )
 
+    @cloud_action
     async def async_media_previous_track(self) -> None:
         if not self._is_tng:
             return
@@ -377,12 +419,14 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
                 self._mac, "setPosition", chapter=chapter - 1, ms=0
             )
 
+    @cloud_action
     async def async_set_volume_level(self, volume: float) -> None:
         if not self._is_tng:
             return
         level = round(volume * ICI_VOLUME_MAX_LEVEL)
         self.coordinator.ici_set_volume_level(self._mac, level)
 
+    @cloud_action
     async def async_volume_up(self) -> None:
         if not self._is_tng:
             return
@@ -390,6 +434,7 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
         base = current if isinstance(current, int) else 0
         self.coordinator.ici_set_volume_level(self._mac, base + 1)
 
+    @cloud_action
     async def async_volume_down(self) -> None:
         if not self._is_tng:
             return
@@ -397,11 +442,13 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
         base = current if isinstance(current, int) else 1
         self.coordinator.ici_set_volume_level(self._mac, base - 1)
 
+    @cloud_action
     async def async_turn_off(self) -> None:
         """Put the Toniebox to sleep (it goes offline)."""
         if self._is_tng:
             self.coordinator.ici_sleep_now(self._mac)
 
+    @cloud_action
     async def async_turn_on(self) -> None:
         """Resume playback ('on'). The box can't be woken from sleep over the
         cloud, so this only has an effect while it is awake; it exists mainly so
@@ -447,6 +494,7 @@ class TonieboxPlayer(CoordinatorEntity, MediaPlayerEntity):
             children_media_class=MediaClass.TRACK,
         )
 
+    @cloud_action
     async def async_play_media(
         self, media_type: str, media_id: str, **kwargs: Any
     ) -> None:

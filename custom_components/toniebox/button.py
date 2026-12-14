@@ -3,14 +3,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
+from .coordinator import TonieboxConfigEntry
+from .entity import TonieboxEntity, cloud_action
 from .content_tonie import ContentTonieTuneRemoveButton
 from .device_info import creative_tonie_device_info, toniebox_device_info, household_device_info, forget_removed_ids
+
+# Send one action at a time to the Tonie Cloud / ICI broker.
+PARALLEL_UPDATES = 1
 
 
 @dataclass
@@ -31,9 +33,9 @@ _TONIE_BUTTONS = [
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator = entry.runtime_data
     entities: list = []
 
     for hh_id, hh in coordinator.data.get("households", {}).items():
@@ -80,7 +82,7 @@ async def async_setup_entry(
 
 # ── Household refresh button (on Hub device) ──────────────────────────────────
 
-class HouseholdRefreshButton(CoordinatorEntity, ButtonEntity):
+class HouseholdRefreshButton(TonieboxEntity, ButtonEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "refresh_all"
     _attr_icon = "mdi:cloud-sync"
@@ -94,13 +96,14 @@ class HouseholdRefreshButton(CoordinatorEntity, ButtonEntity):
     def device_info(self) -> dict:
         return household_device_info(self.coordinator, self._hh_id)
 
+    @cloud_action
     async def async_press(self) -> None:
         await self.coordinator.async_request_refresh()
 
 
 # ── Creative Tonie buttons ────────────────────────────────────────────────────
 
-class CreativeTonieButton(CoordinatorEntity, ButtonEntity):
+class CreativeTonieButton(TonieboxEntity, ButtonEntity):
     _attr_has_entity_name = True
 
     def __init__(self, coordinator, hh_id: str, t_id: str, desc: _BtnDesc) -> None:
@@ -116,6 +119,7 @@ class CreativeTonieButton(CoordinatorEntity, ButtonEntity):
     def device_info(self) -> dict:
         return creative_tonie_device_info(self.coordinator, self._hh_id, self._t_id)
 
+    @cloud_action
     async def async_press(self) -> None:
         client = self.coordinator.client
         action = self.entity_description.action
@@ -128,7 +132,7 @@ class CreativeTonieButton(CoordinatorEntity, ButtonEntity):
 
 # ── Toniebox refresh button ───────────────────────────────────────────────────
 
-class TonieboxRefreshButton(CoordinatorEntity, ButtonEntity):
+class TonieboxRefreshButton(TonieboxEntity, ButtonEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "refresh"
     _attr_icon = "mdi:refresh"
@@ -143,13 +147,14 @@ class TonieboxRefreshButton(CoordinatorEntity, ButtonEntity):
     def device_info(self) -> dict:
         return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
 
+    @cloud_action
     async def async_press(self) -> None:
         await self.coordinator.async_request_refresh()
 
 
 # ── Toniebox settings reset button ────────────────────────────────────────────
 
-class TonieboxResetButton(CoordinatorEntity, ButtonEntity):
+class TonieboxResetButton(TonieboxEntity, ButtonEntity):
     """Resets all Toniebox settings to factory defaults (except name & language)."""
     _attr_has_entity_name = True
     _attr_translation_key = "factory_reset"
@@ -166,6 +171,7 @@ class TonieboxResetButton(CoordinatorEntity, ButtonEntity):
     def device_info(self) -> dict:
         return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
 
+    @cloud_action
     async def async_press(self) -> None:
         await self.coordinator.client.patch_toniebox(
             self._hh_id, self._tb_id, {"reset": True}
