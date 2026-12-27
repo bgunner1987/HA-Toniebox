@@ -1,5 +1,46 @@
 [
   {
+    "version": "4.3.0",
+    "date": "2026-12-27",
+    "changes": {
+      "fixed": [
+        "Bild der Toniebox: war ein Bild nicht abrufbar, wurden die Ersatzbilder nie versucht, weil Home Assistant inzwischen httpx2 verwendet und dessen Fehler nicht abgefangen wurden",
+        "binary_sensor 'LED aktiv' war immer an; er folgt jetzt der LED- bzw. Lichtring-Einstellung",
+        "sensor 'Zuletzt gesehen' wurde wegen eines Fehlers beim Zeitstempel nicht angelegt",
+        "Sperr-Schalter, Auswahl- und Zahlen-Entitäten zeigten nach einer abgelehnten Änderung weiter den neuen Wert",
+        "Nach dem Wechsel der Figur blieben Name und Kapiteltitel der alten Figur bis zum nächsten Abruf stehen",
+        "Live-Werte, die während eines Abrufs eintrafen, gingen verloren",
+        "Schlug nur ein Teil eines Abrufs fehl, zeigten Zähler 0 oder leere Werte; jetzt sind nur die betroffenen Entitäten nicht verfügbar",
+        "Neue Tonieboxen, Figuren, Discs und Haushalte bekamen ihre Entitäten und den Echtzeitkanal erst nach einem Neuladen",
+        "Nach einem Neustart wurden alte Namen, Symbole und Einheiten als Attribute der Batterie-Sensoren wiederhergestellt",
+        "Ein abgelaufenes Zugriffstoken wurde nur bei einem Teil der Anfragen erneuert; gleichzeitige Anfragen erneuern es jetzt nur noch einmal",
+        "play_media mit unbekannter Kapitel-ID und Kapitel vor/zurück ohne bekanntes Kapitel melden einen Fehler, statt nichts zu tun",
+        "upload_audio meldet eine nicht lesbare Datei verständlich",
+        "Sprachauswahl der Content Tonies zeigte bei unbekannter Sprache 'Deutsch'",
+        "sensor 'Offene Einladungen' enthält die Einladungen als Attribut, deren ID die Actions accept_invitation und decline_invitation brauchen",
+        "Zähler für Kinder, Mitglieder, Benachrichtigungen und Einladungen zeigten 0, wenn ihre Anfrage fehlschlug; jetzt sind sie nicht verfügbar",
+        "GitHub-Workflow 'Tests' lief mit einer frischen Installation nicht: fehlende bzw. unpassende Testpakete in requirements_test.txt und pytest.ini korrigiert"
+      ],
+      "changed": [
+        "Benötigt Home Assistant 2026.12 oder neuer",
+        "Integration Quality Scale: alle Regeln bis Platinum erfüllt oder begründet ausgenommen (quality_scale.yaml)",
+        "Echtzeitkanal ICI läuft mit aiomqtt vollständig im Event-Loop statt mit paho in einem eigenen Thread; Entladen und Wiederverbinden hinterlassen keine offenen Verbindungen",
+        "Content Tonies und Content Discs werden pro Abruf nur noch einmal statt einmal je Haushalt abgefragt",
+        "Cloud-Ausfälle und Unterbrechungen des Echtzeitkanals stehen als Info statt als Fehler oder Warnung im Log",
+        "Einstellungen und Hintergrundwerte stehen in den Kategorien Konfiguration und Diagnose; Entitäts-IDs bleiben unverändert",
+        "Symbole kommen aus icons.json, das Attribut 'icon' entfällt; Zeitstempel, Dauern und Auswahlwerte haben eine Geräteklasse",
+        "Namen von Entitäten und Actions sind auch auf Spanisch, Französisch und Italienisch übersetzt",
+        "README: Anwendungsfälle, unterstützte Geräte, alle Entitäten und Action-Felder, Einschränkungen und Fehlerbehebung"
+      ],
+      "added": [
+        "Diagnose-Download ohne persönliche Daten",
+        "Passwort lässt sich über 'Neu konfigurieren' ändern",
+        "Schlafenszeiten, die in der tonies-App angelegt werden, bekommen ihren Schalter ohne Neuladen",
+        "Testsuite auf 198 Tests erweitert, jedes Modul zu mehr als 95 % abgedeckt"
+      ]
+    }
+  },
+  {
     "version": "4.2.0",
     "date": "2026-12-14",
     "changes": {
