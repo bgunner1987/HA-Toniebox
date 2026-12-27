@@ -505,6 +505,15 @@ async def test_unloaded_while_ici_starts(
     assert coordinator.ici_client is None
 
 
+@pytest.mark.parametrize(("level", "sent"), [(14, 13), (-1, 0), (5, 5)])
+async def test_volume_level_stays_on_the_scale_of_the_box(
+    init_integration: MockConfigEntry, mock_ici: MagicMock, level: int, sent: int
+) -> None:
+    """The box never gets a level it does not know."""
+    await init_integration.runtime_data.async_ici_set_volume_level(MAC, level)
+    mock_ici.publish_command.assert_awaited_once_with(MAC, "volume", {"level": sent})
+
+
 async def test_ici_commands_without_client(
     hass: HomeAssistant, init_integration: MockConfigEntry
 ) -> None:

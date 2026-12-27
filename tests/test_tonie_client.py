@@ -324,6 +324,25 @@ async def test_parallel_requests_renew_the_session_once(
     assert logins == 2
 
 
+async def test_parallel_requests_renew_an_expired_token_once(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Requests that find the token expired wait for the same renewal."""
+    async def token(method, url, data):
+        await asyncio.sleep(0.01)  # the other requests get their turn
+        return AiohttpClientMockResponseFactory(json=TOKEN)
+
+    aioclient_mock.post(TOKEN_URL, side_effect=token)
+    aioclient_mock.get(f"{API}/households/hh/creativetonies", json=[])
+    await client.authenticate()
+    client._token_expires_at = 0
+    await asyncio.gather(*(client.get_creative_tonies("hh") for _ in range(4)))
+    grants = [
+        call[2]["grant_type"] for call in aioclient_mock.mock_calls if str(call[1]) == TOKEN_URL
+    ]
+    assert grants == ["password", "refresh_token"]
+
+
 async def test_change_renews_the_session(
     client: TonieCloudClient, aioclient_mock: AiohttpClientMocker
 ) -> None:
