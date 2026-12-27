@@ -27,6 +27,9 @@ async def test_diagnostics(
                         # A field this integration does not know
                         "peer": "66:55:44:33:22:11"}]},
     )
+    box_data = coordinator.data["households"][HH_ID]["tonieboxes"]["tb1"]
+    box_data["firmware"] = {"version": "2.5.0", "hwid": "66:55:44:33:22:11"}
+    box_data["bedtime_schedules"][0]["childName"] = "Mia"
     diagnostics = await async_get_config_entry_diagnostics(hass, init_integration)
     assert diagnostics["last_update_success"]
     assert diagnostics["ici_connected"] is True
@@ -37,6 +40,7 @@ async def test_diagnostics(
     box = household["tonieboxes"][0]
     assert box["generation"] == "tng"
     assert box["max_volume"] == 75
+    assert box["firmware"] == {"version": "2.5.0"}
     assert box["headphones"]["connected"][0]["battery"] == 70
     assert box["bedtime_schedules"][0]["wakeupTime"] == "06:45"
     assert household["creativetonies"][0]["chapter_count"] == 2

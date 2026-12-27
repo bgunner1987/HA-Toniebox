@@ -266,7 +266,9 @@ def _dummy(param: inspect.Parameter):
     return "x1"
 
 
-@pytest.mark.parametrize("payload", [{}, []])
+@pytest.mark.parametrize(
+    "payload", [{"results": [], "households": [], "creativetonies": []}, []]
+)
 async def test_api_wrappers(
     client: TonieCloudClient, aioclient_mock: AiohttpClientMocker, payload
 ) -> None:
@@ -359,3 +361,15 @@ async def test_unexpected_answer(
     aioclient_mock.get(f"{API}/households/hh/creativetonies", **answer)
     with pytest.raises(TonieCloudAPIError):
         await client.get_creative_tonies("hh")
+
+
+async def test_list_missing_from_answer(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """An object without the list is a failed request, not an empty household."""
+    aioclient_mock.post(TOKEN_URL, json=TOKEN)
+    aioclient_mock.get(f"{API}/households/hh1/tonieboxes", json={"message": "busy"})
+    with pytest.raises(TonieCloudAPIError):
+        await client.get_tonieboxes("hh1")
+    aioclient_mock.get(f"{API}/households/hh1/creativetonies", json={"creativetonies": []})
+    assert await client.get_creative_tonies("hh1") == []

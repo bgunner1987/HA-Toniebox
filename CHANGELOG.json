@@ -17,7 +17,9 @@
         "play_media mit unbekannter Kapitel-ID und Kapitel vor/zurück ohne bekanntes Kapitel melden einen Fehler, statt nichts zu tun",
         "upload_audio meldet eine nicht lesbare Datei verständlich",
         "Sprachauswahl der Content Tonies zeigte bei unbekannter Sprache 'Deutsch'",
-        "sensor 'Offene Einladungen' enthält die Einladungen als Attribut, deren ID die Actions accept_invitation und decline_invitation brauchen",
+        "sensor 'Offene Einladungen' enthält die Einladungen als Attribut, deren Wert 'token' die Actions accept_invitation und decline_invitation brauchen",
+        "Ein geändertes Passwort führte zu einem Anmeldeversuch pro Minute; jetzt startet nach der ersten Ablehnung die erneute Anmeldung",
+        "Antwortete die Cloud mit Fehlern oder ohne Liste, konnten die Geräte der fehlenden Tonies, Discs und Tonieboxen entfernt werden",
         "Zähler für Kinder, Mitglieder, Benachrichtigungen und Einladungen zeigten 0, wenn ihre Anfrage fehlschlug; jetzt sind sie nicht verfügbar",
         "GitHub-Workflow 'Tests' lief mit einer frischen Installation nicht: fehlende bzw. unpassende Testpakete in requirements_test.txt und pytest.ini korrigiert"
       ],
@@ -36,7 +38,7 @@
         "Diagnose-Download ohne persönliche Daten",
         "Passwort lässt sich über 'Neu konfigurieren' ändern",
         "Schlafenszeiten, die in der tonies-App angelegt werden, bekommen ihren Schalter ohne Neuladen",
-        "Testsuite auf 198 Tests erweitert, jedes Modul zu mehr als 95 % abgedeckt"
+        "Testsuite auf 204 Tests erweitert, jedes Modul zu mehr als 95 % abgedeckt"
       ]
     }
   },

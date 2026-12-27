@@ -489,7 +489,7 @@ data:
 | `redeem_content_token` | `token` | Token to redeem, required |
 | `apply_tune` | `tune_id` | ID of the Tune, required |
 | `redeem_voucher` | `code` | Voucher code, required |
-| `accept_invitation`, `decline_invitation` | `invitation_id` | ID of the invitation, required; see the attributes of the **Pending Invitations** sensor |
+| `accept_invitation`, `decline_invitation` | `invitation_id` | ID of the invitation, required: the `token` of the entry in the `invitations` attribute of the **Pending Invitations** sensor |
 
 ---
 
@@ -686,6 +686,8 @@ Or via **Settings → Devices & Services → Toniebox → Enable debug logging**
 
 > [!TIP]
 > Debug logs are especially helpful when Creative Tonies or Tonieboxes are not displayed correctly — they show the exact API response fields and help diagnose parsing issues.
+>
+> They contain MAC addresses, IDs and names from your account. Remove them before you publish a log.
 
 ---
 
@@ -1169,7 +1171,7 @@ data:
 | `redeem_content_token` | `token` | Token, das eingelöst wird, Pflichtfeld |
 | `apply_tune` | `tune_id` | ID des Tunes, Pflichtfeld |
 | `redeem_voucher` | `code` | Gutscheincode, Pflichtfeld |
-| `accept_invitation`, `decline_invitation` | `invitation_id` | ID der Einladung, Pflichtfeld; siehe Attribute des Sensors **Offene Einladungen** |
+| `accept_invitation`, `decline_invitation` | `invitation_id` | ID der Einladung, Pflichtfeld: der Wert `token` des Eintrags im Attribut `invitations` des Sensors **Offene Einladungen** |
 
 ---
 
@@ -1367,6 +1369,8 @@ Oder über **Einstellungen → Geräte & Dienste → Toniebox → Debug-Protokol
 
 > [!TIP]
 > Debug-Logs sind besonders hilfreich wenn Creative Tonies oder Tonieboxen nicht korrekt angezeigt werden — sie zeigen die exakten API-Antwortfelder und helfen beim Diagnosieren von Parsing-Problemen.
+>
+> Sie enthalten MAC-Adressen, IDs und Namen aus dem Konto. Vor dem Veröffentlichen eines Logs entfernen.
 
 ---
 

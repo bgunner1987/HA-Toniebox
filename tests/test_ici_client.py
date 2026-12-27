@@ -208,6 +208,35 @@ async def test_session_closed_as_not_authorized(
     await ici.disconnect()
 
 
+async def test_kicked_right_after_connect(
+    hass: HomeAssistant, fake_mqtt: type[FakeMqtt]
+) -> None:
+    """A broker that takes the token and then drops us can't drive a refresh loop."""
+    async def refresh() -> None:
+        ici.on_token_refreshed(f"token-{len(fake_mqtt.instances) + 1}")
+
+    on_auth_failed = AsyncMock(side_effect=refresh)
+    ici = _client(hass, on_auth_failed)
+    await ici.connect("user-uuid", "token-1", BOXES)
+    for _ in range(5):
+        await _settle(0.03)
+        fake_mqtt.instances[-1].drop(NOT_AUTHORIZED)
+    await _settle(0.03)
+    assert on_auth_failed.await_count == 1
+    assert len(fake_mqtt.instances) == 2
+
+    # The next scheduled refresh resumes; a session that lasted counts as success.
+    with patch.object(ici_client, "_STABLE_SESSION", 0):
+        ici.on_token_refreshed("token-3")
+        await _settle()
+        assert ici.connected
+        fake_mqtt.instances[-1].drop(NOT_AUTHORIZED)
+        await _settle()
+    assert on_auth_failed.await_count == 2
+    assert ici.connected
+    await ici.disconnect()
+
+
 async def test_token_refresh_renews_connection(
     hass: HomeAssistant, fake_mqtt: type[FakeMqtt]
 ) -> None:
@@ -386,6 +415,7 @@ async def test_robustness(
         fake_mqtt.instances[1].receive(f"external/toniebox/{MAC}/online-state", b"{}")
     await _settle()
     assert "Could not process the ICI message" in caplog.text
+    assert not [message for message in _own(caplog, logging.INFO) if MAC in message]
     assert on_message.call_count == 2
     assert ici.connected
 

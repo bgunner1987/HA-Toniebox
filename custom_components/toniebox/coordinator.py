@@ -138,6 +138,9 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         # Last placed tonie per box (box_id → tonie_id | None), tracked in memory
         # to detect a *displacement* (one tonie replaced by a different one).
         self._last_placed: dict[str, str | None] = {}
+        # Sources whose last answer reported errors along with its items. What it
+        # holds is shown, but a missing item says nothing.
+        self._incomplete_sources: set[Source] = set()
         # Number of completed cloud polls. Listeners also run on every ICI push;
         # this tells them whether there is a new poll to look at.
         self.poll_count = 0
@@ -273,6 +276,9 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
             # Live data is an extra and must never keep the cloud data away.
             _LOGGER.exception("Could not start the ICI connection")
             return
+        if not self._ici_wanted:
+            # The config entry was unloaded in the meantime.
+            return
         token = self.client.access_token
         if not user_uuid or not token:
             _LOGGER.debug("No user UUID or token available, trying again later")
@@ -321,10 +327,18 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         await self._async_try_refresh_token()
 
     async def _async_try_refresh_token(self) -> bool:
-        """Refresh the access token; a failure is reported by the next poll."""
+        """Refresh the access token; return False if it is worth another try.
+
+        An outage is reported by the next poll.
+        """
         try:
             await self.client.async_refresh_token()
-        except CLOUD_ERRORS as err:
+        except TonieCloudAuthError as err:
+            # Sending a rejected password again and again could lock the
+            # account. The entry is reloaded once the user entered the new one.
+            _LOGGER.debug("Login for ICI rejected: %s", err)
+            self.config_entry.async_start_reauth(self.hass)
+        except REQUEST_ERRORS as err:
             _LOGGER.debug("Token refresh for ICI failed: %s", err)
             return False
         return True
@@ -352,19 +366,21 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         # started; it applies the messages it missed at the end.
         if self._pushes_during_poll is not None:
             self._pushes_during_poll.append((mac, subtopic, payload))
+        _, previous = self._find_box(self.data, mac)
+        previous_tonie_id = placed_tonie_id(previous) if previous else None
         box = self._apply_push(self.data, mac, subtopic, payload)
         if box is None:
             return
 
-        if subtopic == ICI_TOPIC_PLAYBACK:
-            # Real-time swap detection: shuffle a displaced Creative Tonie.
-            tonie_id = placed_tonie_id(box)
-            changed = tonie_id != self._last_placed.get(box["id"])
+        if subtopic == ICI_TOPIC_PLAYBACK and (tonie_id := placed_tonie_id(box)):
+            # Real-time swap detection: shuffle a displaced Creative Tonie. The
+            # box is empty for a moment while the figures are swapped, so an
+            # empty push must not make it forget which Tonie stood there.
             self._note_placement(box, self.data)
             # MQTT gives us the identity of the placed Tonie immediately, but
             # not chapters/cover art: request a full coordinator refresh so
             # REST (get_playback_info) fills in the rest shortly after.
-            if tonie_id and changed:
+            if tonie_id != previous_tonie_id:
                 self.config_entry.async_create_task(
                     self.hass, self.async_request_refresh()
                 )
@@ -375,15 +391,21 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         # outage on every poll and postpone the next poll indefinitely.
         self.async_update_listeners()
 
+    def _find_box(
+        self, data: CloudData, mac: str
+    ) -> tuple[Household | None, Toniebox | None]:
+        """Return the box with this MAC address and its household."""
+        hh_id, tb_id = self._mac_to_tb.get(mac.upper(), ("", ""))
+        household = data["households"].get(hh_id)
+        return household, household["tonieboxes"].get(tb_id) if household else None
+
     def _apply_push(
         self, data: CloudData, mac: str, subtopic: str, payload: JsonObject
     ) -> Toniebox | None:
         """Write a live value into `data` and return the box it changed."""
-        hh_id, tb_id = self._mac_to_tb.get(mac.upper(), ("", ""))
-        household = data["households"].get(hh_id)
-        box = household["tonieboxes"].get(tb_id) if household else None
+        household, box = self._find_box(data, mac)
         if household is None or box is None:
-            _LOGGER.debug("ICI message for unknown MAC %s", mac)
+            _LOGGER.debug("ICI message for an unknown box")
             return None
 
         if subtopic == ICI_TOPIC_BATTERY:
@@ -594,10 +616,11 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
             "households_ok": bool(raw_households),
         }
         # GraphQL answers for the whole account, so ask once for all households.
+        self._incomplete_sources.clear()
         content_tonies = await self._fetch_nodes(
-            "myContentTonies", _CONTENT_TONIE_FIELDS
+            "myContentTonies", _CONTENT_TONIE_FIELDS, "contenttonies"
         )
-        discs = await self._fetch_nodes("myDiscs", _DISC_FIELDS)
+        discs = await self._fetch_nodes("myDiscs", _DISC_FIELDS, "discs")
 
         for raw in json_objects(raw_households):
             if hh_id := raw.get("id"):
@@ -606,7 +629,9 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
                 )
         return result
 
-    async def _fetch_nodes(self, field: str, selection: str) -> list[JsonObject] | None:
+    async def _fetch_nodes(
+        self, field: str, selection: str, source: Source
+    ) -> list[JsonObject] | None:
         """Fetch every node of a GraphQL connection; None if that failed.
 
         The official API doc states: "We use GraphQL for read-only requests".
@@ -628,13 +653,18 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
                 connection = (resp.get("data") or {}).get(field)
                 if errors := resp.get("errors"):
                     _LOGGER.debug("GraphQL errors for %s: %s", field, errors)
-                if not isinstance(connection, dict):
+                    # Whatever failed is missing or null in the answer.
+                    self._incomplete_sources.add(source)
+                edges = (
+                    connection.get("edges") if isinstance(connection, dict) else None
+                )
+                if not isinstance(connection, dict) or not isinstance(edges, list):
                     # A failed fetch must not look like an empty list, which
                     # would mean that all Tonies were removed.
                     return None
                 nodes.extend(
                     node
-                    for edge in json_objects(connection.get("edges"))
+                    for edge in json_objects(edges)
                     if isinstance(node := edge.get("node"), dict) and node.get("id")
                 )
                 page_info = connection.get("pageInfo") or {}
@@ -768,7 +798,8 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
             *(
                 prefix
                 for source, prefix in SOURCE_PREFIXES.items()
-                if all(hh["sources_ok"][source] for hh in households.values())
+                if source not in self._incomplete_sources
+                and all(hh["sources_ok"][source] for hh in households.values())
             ),
         )
 

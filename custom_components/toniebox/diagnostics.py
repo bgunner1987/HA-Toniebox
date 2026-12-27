@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import CONF_PASSWORD, CONF_USERNAME
 from .coordinator import TonieboxConfigEntry
-from .models import Toniebox
+from .models import JsonObject, Toniebox
 
 # Whatever identifies the account, a person, a figure or a box
 _TO_REDACT = {
@@ -45,8 +45,19 @@ _TO_REDACT = {
     "playback_info",
     "transcoding_errors",
 }
-# What a pair of headphones sends besides its address and name
+# The other raw answers: only what is known to be harmless
 _HEADPHONE_KEYS = {"battery", "color", "type"}
+_FIRMWARE_KEYS = {"version", "toniesVersion"}
+_SCHEDULE_KEYS = {
+    "alarmEnabled",
+    "alarmMorningLight",
+    "alarmTone",
+    "alarmVolume",
+    "days",
+    "enabled",
+    "sleepTime",
+    "wakeupTime",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -92,15 +103,23 @@ def _redact(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [async_redact_data(item, _TO_REDACT) for item in items]
 
 
+def _pick(item: JsonObject, keys: set[str]) -> JsonObject:
+    """Return the known harmless values of a raw answer."""
+    return {key: value for key, value in item.items() if key in keys}
+
+
 def _toniebox(box: Toniebox) -> dict[str, Any]:
-    """Redact a box; of its headphones only known values are included."""
+    """Redact a box."""
     redacted: dict[str, Any] = async_redact_data(box, _TO_REDACT)
+    redacted["firmware"] = _pick(box["firmware"], _FIRMWARE_KEYS)
+    redacted["bedtime_schedules"] = [
+        _pick(schedule, _SCHEDULE_KEYS) for schedule in box["bedtime_schedules"]
+    ]
     if headphones := box.get("headphones"):
         redacted["headphones"] = {
             "output": headphones["output"],
             "connected": [
-                {key: value for key, value in item.items() if key in _HEADPHONE_KEYS}
-                for item in headphones["connected"]
+                _pick(item, _HEADPHONE_KEYS) for item in headphones["connected"]
             ],
         }
     return redacted

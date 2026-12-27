@@ -271,7 +271,7 @@ class TonieCloudClient:
         """GET a JSON list, which the API may wrap into an object."""
         data = await self._get(path)
         if isinstance(data, dict):
-            data = data.get(key, [])
+            data = data.get(key)
         if not isinstance(data, list):
             raise TonieCloudAPIError(f"Unexpected answer from {path}")
         return data

@@ -20,7 +20,7 @@ import uuid
 import aiomqtt
 
 from homeassistant.core import HomeAssistant
-from homeassistant.util.ssl import get_default_context
+from homeassistant.util.ssl import client_context
 
 from .const import (
     ICI_HOST,
@@ -51,6 +51,8 @@ _SUBSCRIBE_TOPICS = (
 _KEEPALIVE = 60
 _RECONNECT_MIN_DELAY = 5.0
 _RECONNECT_MAX_DELAY = 120.0
+# A session that is closed earlier does not count as proof of a valid token.
+_STABLE_SESSION = 30.0
 
 # Reason codes of a CONNECT that was rejected because of the token.
 _AUTH_FAILURE_CODES = frozenset({"bad user name or password", "not authorized"})
@@ -119,7 +121,7 @@ class TonieboxIciClient:
         # Set when the token or the boxes changed and the session has to be
         # built anew; ends the current session or the wait for the next one.
         self._restart = asyncio.Event()
-        # Auth rejections since the last successful CONNECT. The first one is
+        # Auth rejections since the last session that lasted. The first one is
         # usually just an expired token.
         self._auth_failures = 0
         # True once an outage was logged: further failures of the same outage
@@ -234,8 +236,9 @@ class TonieboxIciClient:
             websocket_path="/",
             keepalive=_KEEPALIVE,
             # Home Assistant's shared context: creating one reads the CA bundle
-            # from disk, which must not happen in the event loop.
-            tls_context=get_default_context(),
+            # from disk, which must not happen in the event loop. This one offers
+            # no ALPN protocol, which not every MQTT broker accepts.
+            tls_context=client_context(),
         )
 
     async def _subscribe(self, client: aiomqtt.Client) -> None:
@@ -250,7 +253,6 @@ class TonieboxIciClient:
     def _connection_established(self, client: aiomqtt.Client) -> None:
         """Note a working connection."""
         self._client = client
-        self._auth_failures = 0
         if self._problem_logged:
             self._problem_logged = False
             _LOGGER.info("ICI MQTT connection restored")
@@ -265,6 +267,7 @@ class TonieboxIciClient:
             async for message in client.messages:
                 self._handle_message(message)
 
+        started = self._hass.loop.time()
         receiver = asyncio.ensure_future(receive())
         restart = asyncio.ensure_future(self._restart.wait())
         try:
@@ -274,6 +277,8 @@ class TonieboxIciClient:
         finally:
             receiver.cancel()
             restart.cancel()
+            if self._hass.loop.time() - started >= _STABLE_SESSION:
+                self._auth_failures = 0
 
     async def _wait_for_restart(self, delay: float | None) -> None:
         """Wait for a new token or new boxes, at most `delay` seconds."""
@@ -333,7 +338,7 @@ class TonieboxIciClient:
             )
         except Exception:
             # One odd payload must not end the live updates of all boxes.
-            _LOGGER.exception("Could not process the ICI message on %s", topic)
+            _LOGGER.exception("Could not process the ICI message %s", parts[3])
 
 
 def _is_auth_failure(err: aiomqtt.MqttError) -> bool:

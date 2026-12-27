@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from datetime import timedelta
 import logging
@@ -17,7 +18,10 @@ from homeassistant.helpers import device_registry as dr
 
 from custom_components.toniebox.const import DOMAIN, UPDATE_INTERVAL_MINUTES
 from custom_components.toniebox.coordinator import TonieboxDataUpdateCoordinator
-from custom_components.toniebox.tonie_client import TonieCloudConnectionError
+from custom_components.toniebox.tonie_client import (
+    TonieCloudAuthError,
+    TonieCloudConnectionError,
+)
 
 from . import conftest
 from .conftest import CONTENT_ID, CT_ID, DISC_ID, HH_ID, MAC_TNG, TB_CLASSIC, TB_TNG
@@ -157,6 +161,26 @@ async def test_shuffle_on_swap(
     coordinator._on_ici_message(MAC, "playback/state", {"tonie": CT_ID})
     await hass.async_block_till_done()
     assert mock_client.sort_chapters.await_count == (1 if shuffled else 0)
+
+
+@pytest.mark.parametrize("next_tonie", [CONTENT_ID, CT_ID])
+async def test_shuffle_when_box_is_empty_in_between(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    next_tonie: str,
+) -> None:
+    """Swapping two figures: the box reports "empty" before the new one."""
+    coordinator = init_integration.runtime_data
+    await coordinator.async_set_shuffle_enabled(CT_ID, True)
+    polls = mock_client.get_households.await_count
+    coordinator._on_ici_message(MAC, "playback/state", None)
+    await hass.async_block_till_done()
+    coordinator._on_ici_message(MAC, "playback/state", {"tonie": next_tonie})
+    await hass.async_block_till_done()
+    assert mock_client.sort_chapters.await_count == (next_tonie != CT_ID)
+    # Removing the figure dropped its details, so they are fetched again.
+    assert mock_client.get_households.await_count > polls
 
 
 async def test_shuffle_state_persisted(
@@ -340,6 +364,17 @@ async def test_stale_devices_removed(
     assert hass.states.get("media_player.kreativ_hase") is None or (
         hass.states.get("media_player.kreativ_hase").state == STATE_UNAVAILABLE
     )
+    # An answer with errors lacks items without saying that they are gone.
+    connection = {"pageInfo": {"hasNextPage": False}, "edges": [{"node": None}]}
+    for answer in (
+        {"data": {"myContentTonies": connection, "myDiscs": connection}, "errors": [{}]},
+        {"data": {"myContentTonies": {"edges": None}, "myDiscs": {"edges": None}}},
+    ):
+        mock_client.graphql_query.side_effect = None
+        mock_client.graphql_query.return_value = answer
+        await _poll(hass, freezer)
+        for identifier in (f"content_{CONTENT_ID}", f"disc_{DISC_ID}"):
+            assert device_registry.async_get_device_by_identifier((DOMAIN, identifier), entry_id)
     # A household that vanished entirely is not a reason to wipe everything.
     mock_client.get_households.side_effect = lambda: []
     await _poll(hass, freezer)
@@ -423,6 +458,51 @@ async def test_token_refresh_timer(
     # A rejected ICI token triggers an immediate refresh; failures are contained.
     await coordinator._on_ici_auth_failed()
     assert mock_client.async_refresh_token.await_count == 3
+
+
+async def test_rejected_password_is_not_tried_again(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A changed password asks the user, a login every minute may lock the account."""
+    mock_client.async_refresh_token.side_effect = TonieCloudAuthError("401")
+    for seconds in (241, 61, 61):
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert mock_client.async_refresh_token.await_count == 1
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in flows] == ["reauth"]
+
+
+async def test_unloaded_while_ici_starts(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    mock_ici: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A poll that outlives the config entry leaves no connection behind."""
+    mock_client.get_user_uuid.return_value = None
+    coordinator = await _setup(hass, config_entry)
+    asked = asyncio.Event()
+    answer = asyncio.Event()
+
+    async def slow_uuid() -> str:
+        asked.set()
+        await answer.wait()
+        return "user-uuid"
+
+    mock_client.get_user_uuid.side_effect = slow_uuid
+    poll = hass.async_create_task(coordinator.async_refresh())
+    await asked.wait()
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    answer.set()
+    await poll
+    mock_ici.connect.assert_not_awaited()
+    assert coordinator.ici_client is None
 
 
 async def test_ici_commands_without_client(

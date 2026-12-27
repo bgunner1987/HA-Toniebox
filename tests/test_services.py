@@ -109,6 +109,10 @@ async def test_bedtime_schedule(
     mock_client.patch_bedtime_schedule.assert_awaited_once_with(
         HH_ID, TB_TNG, "sched1", {"enabled": False}
     )
+    # A template that yields no id must not add another schedule.
+    await _call(hass, "set_bedtime_schedule", {"entity_id": TNG_BOX, "schedule_id": "", "enabled": False})
+    mock_client.create_bedtime_schedule.assert_awaited_once()
+    mock_client.patch_bedtime_schedule.assert_awaited_with(HH_ID, TB_TNG, "", {"enabled": False})
 
 
 async def test_upload_audio(

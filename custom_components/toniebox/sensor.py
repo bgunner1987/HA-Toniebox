@@ -602,6 +602,9 @@ async def async_setup_entry(
 class HouseholdSensor(HouseholdEntity, SensorEntity):
     """A sensor of the household device."""
 
+    # Each invitation holds the token that accepts it.
+    _unrecorded_attributes = frozenset({"invitations"})
+
     entity_description: HouseholdSensorDescription
 
     def __init__(

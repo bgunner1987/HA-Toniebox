@@ -272,9 +272,10 @@ async def _async_set_bedtime_schedule(call: ServiceCall) -> ServiceResponse:
         for key, api_key in _SCHEDULE_FIELDS.items()
         if key in call.data
     }
-    if schedule_id := call.data.get("schedule_id"):
+    # An empty id (e.g. from a template) must fail and not add a schedule.
+    if "schedule_id" in call.data:
         request = target.client.patch_bedtime_schedule(
-            target.hh_id, target.item_id, schedule_id, payload
+            target.hh_id, target.item_id, call.data["schedule_id"], payload
         )
     else:
         request = target.client.create_bedtime_schedule(
