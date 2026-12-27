@@ -121,8 +121,8 @@ rules:
   stale-devices:
     status: done
     comment: >-
-      Devices that left the account are removed after a complete update; a
-      failed request never removes any.
+      Devices that left the account are removed once they are missing in twelve
+      complete updates in a row; a failed request never removes any.
 
   # Platinum
   async-dependency:

@@ -23,7 +23,7 @@ from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from custom_components.toniebox.const import DOMAIN, UPDATE_INTERVAL_MINUTES
+from custom_components.toniebox.const import DOMAIN, STALE_DEVICE_POLLS, UPDATE_INTERVAL_MINUTES
 from custom_components.toniebox.tonie_client import TonieCloudAuthError, TonieCloudConnectionError
 
 from . import conftest
@@ -477,6 +477,32 @@ async def test_everything_added_later(
     assert device(f"tb_{TB_TNG}_headphones").via_device_id == device(f"tb_{TB_TNG}").id
 
 
+async def test_box_missing_for_one_poll(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A box that the cloud forgets once is unavailable, and back without a trace."""
+    before = {state.entity_id: state.state for state in hass.states.async_all()}
+    boxes = _boxes(mock_client)
+    tng = boxes.pop(0)
+    await _poll(hass, freezer)
+    assert _state(hass, "media_player.kinderzimmer") == STATE_UNAVAILABLE
+    assert _state(hass, "switch.kinderzimmer_schule") == STATE_UNAVAILABLE
+
+    boxes.insert(0, tng)
+    await _poll(hass, freezer)
+    after = {state.entity_id: state.state for state in hass.states.async_all()}
+    assert after.keys() == before.keys()
+    for entity_id, state in after.items():
+        assert (state == STATE_UNAVAILABLE) == (before[entity_id] == STATE_UNAVAILABLE), entity_id
+    # Without the slow callback warnings of asyncio
+    records = [r for r in caplog.records if r.name != "asyncio"]
+    assert not [r for r in records if r.levelname in ("ERROR", "WARNING")]
+
+
 async def test_box_leaves_and_returns(
     hass: HomeAssistant,
     init_integration: MockConfigEntry,
@@ -489,7 +515,8 @@ async def test_box_leaves_and_returns(
     entry_id = init_integration.entry_id
     boxes = _boxes(mock_client)
     tng = boxes.pop(0)
-    await _poll(hass, freezer)
+    for _ in range(STALE_DEVICE_POLLS):
+        await _poll(hass, freezer)
     for identifier in (f"tb_{TB_TNG}", f"tb_{TB_TNG}_headphones"):
         assert device_registry.async_get_device_by_identifier((DOMAIN, identifier), entry_id) is None
     assert hass.states.get("media_player.kinderzimmer") is None

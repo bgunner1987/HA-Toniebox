@@ -16,7 +16,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
-from custom_components.toniebox.const import DOMAIN, UPDATE_INTERVAL_MINUTES
+from custom_components.toniebox.const import DOMAIN, STALE_DEVICE_POLLS, UPDATE_INTERVAL_MINUTES
 from custom_components.toniebox.coordinator import TonieboxDataUpdateCoordinator
 from custom_components.toniebox.tonie_client import (
     TonieCloudAuthError,
@@ -358,9 +358,23 @@ async def test_stale_devices_removed(
     """A Tonie removed in the Tonies app disappears from Home Assistant."""
     entry_id = init_integration.entry_id
     assert device_registry.async_get_device_by_identifier((DOMAIN, f"ct_{CT_ID}"), entry_id)
+    answer_with_tonie = mock_client.get_creative_tonies.side_effect
+    identifier = (DOMAIN, f"ct_{CT_ID}")
+    # Missing for a while is not enough, and the count starts over when it is back.
     mock_client.get_creative_tonies.side_effect = lambda hh: []
+    for _ in range(STALE_DEVICE_POLLS - 1):
+        await _poll(hass, freezer)
+    assert device_registry.async_get_device_by_identifier(identifier, entry_id)
+    mock_client.get_creative_tonies.side_effect = answer_with_tonie
     await _poll(hass, freezer)
-    assert device_registry.async_get_device_by_identifier((DOMAIN, f"ct_{CT_ID}"), entry_id) is None
+    assert hass.states.get("media_player.kreativ_hase").state != STATE_UNAVAILABLE
+    mock_client.get_creative_tonies.side_effect = lambda hh: []
+    for _ in range(STALE_DEVICE_POLLS - 1):
+        await _poll(hass, freezer)
+    assert device_registry.async_get_device_by_identifier(identifier, entry_id)
+    assert hass.states.get("media_player.kreativ_hase").state == STATE_UNAVAILABLE
+    await _poll(hass, freezer)
+    assert device_registry.async_get_device_by_identifier(identifier, entry_id) is None
     assert hass.states.get("media_player.kreativ_hase") is None or (
         hass.states.get("media_player.kreativ_hase").state == STATE_UNAVAILABLE
     )
@@ -372,12 +386,14 @@ async def test_stale_devices_removed(
     ):
         mock_client.graphql_query.side_effect = None
         mock_client.graphql_query.return_value = answer
-        await _poll(hass, freezer)
+        for _ in range(STALE_DEVICE_POLLS + 1):
+            await _poll(hass, freezer)
         for identifier in (f"content_{CONTENT_ID}", f"disc_{DISC_ID}"):
             assert device_registry.async_get_device_by_identifier((DOMAIN, identifier), entry_id)
     # A household that vanished entirely is not a reason to wipe everything.
     mock_client.get_households.side_effect = lambda: []
-    await _poll(hass, freezer)
+    for _ in range(STALE_DEVICE_POLLS + 1):
+        await _poll(hass, freezer)
     assert device_registry.async_get_device_by_identifier((DOMAIN, f"tb_{TB_TNG}"), entry_id)
 
 

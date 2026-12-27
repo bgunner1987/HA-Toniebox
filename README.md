@@ -137,7 +137,7 @@ The integration has no further options. All Tonieboxes, Creative Tonies and hous
 
 - The integration reads all data from the tonies cloud **once at startup** and then **every 5 minutes**. Toniebox 2 (TNG) devices additionally send live updates (playback, volume, placed figure, battery, headphones, sleep timer) through the real-time ICI channel.
 - A change made in the tonies app can therefore take up to 5 minutes until Home Assistant shows it. The **Refresh** buttons read the data at once.
-- New Tonieboxes, figures, discs, households and bedtime schedules appear by themselves with the next update; devices that left the account are removed.
+- New Tonieboxes, figures, discs, households and bedtime schedules appear by themselves with the next update; devices that left the account are removed after about an hour, so that a short cloud problem deletes nothing. You can delete them earlier on their device page.
 - If the tonies cloud is unreachable (network error, timeout, HTTP 5xx), the entities become **unavailable** until the next successful update. If only one part of the answer is missing, only its entities are. The log gets **one** info message when the outage starts and **one** when the connection is back, not one message per attempt.
 - If the live channel is interrupted, it is rebuilt automatically, also after the access token has been renewed. You will see at most one info message per interruption.
 - If the password is rejected, Home Assistant starts the re-authentication instead of retrying forever.
@@ -819,7 +819,7 @@ Weitere Optionen gibt es nicht. Alle Tonieboxen, Creative Tonies und Haushalte d
 
 - Die Integration liest alle Daten **einmal beim Start** und danach **alle 5 Minuten** aus der tonies-Cloud. Die Toniebox 2 (TNG) schickt zusätzlich Live-Updates (Wiedergabe, Lautstärke, aufgelegte Figur, Batterie, Kopfhörer, Schlaftimer) über den Echtzeitkanal ICI.
 - Eine Änderung in der tonies-App zeigt Home Assistant deshalb erst nach bis zu 5 Minuten. Die Buttons **Aktualisieren** lesen die Daten sofort.
-- Neue Tonieboxen, Figuren, Discs, Haushalte und Schlafenszeiten erscheinen mit der nächsten Abfrage von selbst; Geräte, die nicht mehr zum Konto gehören, werden entfernt.
+- Neue Tonieboxen, Figuren, Discs, Haushalte und Schlafenszeiten erscheinen mit der nächsten Abfrage von selbst; Geräte, die nicht mehr zum Konto gehören, werden nach etwa einer Stunde entfernt, damit eine kurze Störung der Cloud nichts löscht. Auf ihrer Geräteseite lassen sie sich auch früher löschen.
 - Ist die tonies-Cloud nicht erreichbar (Netzwerkfehler, Zeitüberschreitung, HTTP 5xx), werden die Entitäten bis zur nächsten erfolgreichen Abfrage **nicht verfügbar**. Fehlt nur ein Teil der Antwort, betrifft das nur dessen Entitäten. Im Log steht **eine** Info-Meldung beim Ausfall und **eine**, sobald die Verbindung wieder steht, nicht eine Meldung pro Versuch.
 - Bricht der Echtzeitkanal ab, baut die Integration ihn selbst wieder auf, auch nach einer Erneuerung des Zugriffstokens. Pro Unterbrechung erscheint höchstens eine Info-Meldung.
 - Wird das Passwort abgelehnt, startet Home Assistant die erneute Authentifizierung, statt endlos weiter zu versuchen.

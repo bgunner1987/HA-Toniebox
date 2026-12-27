@@ -41,6 +41,7 @@ from .const import (
     ICI_TOPIC_VOLUME,
     ICI_VOLUME_MAX_LEVEL,
     SORT_BY_RANDOM,
+    STALE_DEVICE_POLLS,
     STORAGE_KEY_SHUFFLE,
     STORAGE_VERSION,
     UPDATE_INTERVAL_MINUTES,
@@ -144,6 +145,8 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         # Number of completed cloud polls. Listeners also run on every ICI push;
         # this tells them whether there is a new poll to look at.
         self.poll_count = 0
+        # Device registry id -> successful polls in a row without the device
+        self._missing_polls: dict[str, int] = {}
 
     @override
     async def _async_setup(self) -> None:
@@ -808,7 +811,8 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         """Remove devices whose Tonie / Toniebox left the household.
 
         Without this, a Tonie removed in the Tonies app stays in Home Assistant
-        forever as an "unavailable" device with unavailable entities.
+        forever as an "unavailable" device with unavailable entities. A single
+        answer without it is not enough: names and automations would be lost.
         """
         prefixes = self._cleanup_prefixes()
         if not prefixes:
@@ -820,9 +824,15 @@ class TonieboxDataUpdateCoordinator(DataUpdateCoordinator[CloudData]):
         ):
             idents = [i for d, i in device.identifiers if d == DOMAIN]
             if not idents or any(i in active for i in idents):
+                self._missing_polls.pop(device.id, None)
                 continue
             if not all(i.startswith(prefixes) for i in idents):
                 continue
+            missing = self._missing_polls.get(device.id, 0) + 1
+            if missing < STALE_DEVICE_POLLS:
+                self._missing_polls[device.id] = missing
+                continue
+            self._missing_polls.pop(device.id, None)
             _LOGGER.info(
                 "Removing device %s (%s): no longer part of the Tonie household",
                 device.name_by_user or device.name,

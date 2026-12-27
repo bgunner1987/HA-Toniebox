@@ -21,6 +21,9 @@ CONF_PASSWORD = "password"
 
 # Coordinator
 UPDATE_INTERVAL_MINUTES = 5
+# A device is removed once it is missing in this many successful polls in a row
+# (an hour). The cloud may answer once with a valid but empty list.
+STALE_DEVICE_POLLS = 12
 
 # A Toniebox is considered offline after this many minutes of no last_seen update
 TONIEBOX_ONLINE_TIMEOUT_MINUTES = 30
