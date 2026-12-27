@@ -1,190 +1,206 @@
-"""Select platform — enum settings for Tonieboxes + language select for Content Tonies."""
-from __future__ import annotations
+"""Select platform — enum settings of Tonieboxes + language of Content Tonies."""
 
-import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import override
 
-from homeassistant.components.select import SelectEntity
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.components.select import SelectEntity, SelectEntityDescription
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import TonieboxConfigEntry
-from .entity import TonieboxEntity, cloud_action
-from .content_tonie import ContentTonieLanguageSelect
-from .device_info import toniebox_device_info, forget_removed_ids
-
-_LOGGER = logging.getLogger(__name__)
+from .const import BOX_LANGUAGES, is_tng_box
+from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .entity import (
+    BoxEntity,
+    ContentTonieEntity,
+    OptimisticEntity,
+    async_add_item_entities,
+)
+from .models import Toniebox
 
 # Send one action at a time to the Tonie Cloud / ICI broker.
 PARALLEL_UPDATES = 1
 
 
-@dataclass(frozen=True)
-class _TbSelectDesc:
-    key: str
-    name: str
-    icon: str
+@dataclass(frozen=True, kw_only=True)
+class BoxSelectDescription(SelectEntityDescription):
+    """A select of a Toniebox; the key is the last part of the unique id."""
+
     options: list[str]
-    data_key: str         # key in coordinator tb-dict
-    api_key: str          # key sent to PATCH API
-    feature_required: str = ""
-    feature_excluded: str = ""
-    default: str = ""
+    # Name of the setting in the PATCH request
+    api_key: str
+    # Used by the box while the setting was never changed
+    default: str
+    value_fn: Callable[[Toniebox], str | None]
+    exists_fn: Callable[[Toniebox], bool]
 
 
-_TB_SELECTS: list[_TbSelectDesc] = [
-    # ledLevel — older boxes only (no tngSettings)
-    _TbSelectDesc(
+BOX_SELECTS: tuple[BoxSelectDescription, ...] = (
+    BoxSelectDescription(
         key="led_level",
-        name="LED Brightness",
-        icon="mdi:led-on",
+        translation_key="led_level",
+        entity_category=EntityCategory.CONFIG,
         options=["on", "off", "dimmed"],
-        data_key="led_level",
         api_key="ledLevel",
-        feature_excluded="tngSettings",
         default="on",
+        value_fn=lambda box: box.get("led_level"),
+        exists_fn=lambda box: not is_tng_box(box),
     ),
-    # skippingDirection — applies to boxes WITH tngSettings
-    _TbSelectDesc(
+    BoxSelectDescription(
         key="skipping_direction",
-        name="Ear Direction for Skipping",
-        icon="mdi:gesture-tap",
+        translation_key="skipping_direction",
+        entity_category=EntityCategory.CONFIG,
         options=["right", "left"],
-        data_key="skipping_direction",
         api_key="skippingDirection",
-        feature_required="tngSettings",
         default="right",
+        value_fn=lambda box: box.get("skipping_direction"),
+        exists_fn=is_tng_box,
     ),
-    # tapDirection — older boxes only
-    _TbSelectDesc(
+    BoxSelectDescription(
         key="tap_direction",
-        name="Tap Direction",
-        icon="mdi:gesture-tap",
+        translation_key="tap_direction",
+        entity_category=EntityCategory.CONFIG,
         options=["left", "right"],
-        data_key="tap_direction",
         api_key="tapDirection",
-        feature_excluded="tngSettings",
         default="left",
+        value_fn=lambda box: box.get("tap_direction"),
+        exists_fn=lambda box: not is_tng_box(box),
     ),
-    # ageMode — only on boxes with "ageMode" feature
-    _TbSelectDesc(
+    BoxSelectDescription(
         key="age_mode",
-        name="Age Mode",
-        icon="mdi:baby-face-outline",
+        translation_key="age_mode",
+        entity_category=EntityCategory.CONFIG,
         options=["1+", "3+"],
-        data_key="age_mode",
         api_key="ageMode",
-        feature_required="ageMode",
         default="3+",
+        value_fn=lambda box: box.get("age_mode"),
+        exists_fn=lambda box: "ageMode" in box.get("features", []),
     ),
-    # language — only on boxes with "language" feature
-    _TbSelectDesc(
+    BoxSelectDescription(
         key="language",
-        name="Box Language",
-        icon="mdi:translate",
-        options=["de", "en", "en-us", "fr"],
-        data_key="language",
+        translation_key="language",
+        entity_category=EntityCategory.CONFIG,
+        options=BOX_LANGUAGES,
         api_key="language",
-        feature_required="language",
         default="de",
+        value_fn=lambda box: box.get("language"),
+        exists_fn=lambda box: "language" in box.get("features", []),
     ),
-]
+)
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,
+    entry: TonieboxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Set up the selects."""
     coordinator = entry.runtime_data
-    entities: list = []
 
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        # Toniebox selects
-        for tb_id, tb in hh.get("tonieboxes", {}).items():
-            features = tb.get("features", [])
-            for desc in _TB_SELECTS:
-                if desc.feature_required and desc.feature_required not in features:
-                    continue
-                if desc.feature_excluded and desc.feature_excluded in features:
-                    continue
-                entities.append(TonieboxSelect(coordinator, hh_id, tb_id, desc))
+    def box_entities(hh_id: str, tb_id: str) -> list[Entity]:
+        box = coordinator.data["households"][hh_id]["tonieboxes"][tb_id]
+        return [
+            TonieboxSelect(coordinator, hh_id, tb_id, description)
+            for description in BOX_SELECTS
+            if description.exists_fn(box)
+        ]
 
-    # ── Content Tonie selects ─────────────────────────────────────────────────
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            entities.append(ContentTonieLanguageSelect(coordinator, hh_id, ct_id))
-
-    async_add_entities(entities)
-
-    # ── Dynamic registration for Content Tonies ───────────────────────────────
-    known_ct_ids: set[tuple[str, str]] = set()
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            known_ct_ids.add((hh_id, ct_id))
-
-    @callback
-    def _async_add_new_select_entities() -> None:
-        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
-        new_entities: list = []
-        for hh_id, hh in coordinator.data.get("households", {}).items():
-            for ct_id in hh.get("contenttonies", {}):
-                if (hh_id, ct_id) not in known_ct_ids:
-                    known_ct_ids.add((hh_id, ct_id))
-                    new_entities.append(ContentTonieLanguageSelect(coordinator, hh_id, ct_id))
-        if new_entities:
-            async_add_entities(new_entities)
-
-    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_select_entities))
+    async_add_item_entities(
+        entry,
+        async_add_entities,
+        {
+            "tonieboxes": box_entities,
+            "contenttonies": lambda hh_id, ct_id: [
+                ContentTonieLanguageSelect(coordinator, hh_id, ct_id)
+            ],
+        },
+    )
 
 
-# ── Toniebox enum selects ─────────────────────────────────────────────────────
-
-class TonieboxSelect(TonieboxEntity, SelectEntity):
+class TonieboxSelect(BoxEntity, OptimisticEntity[str], SelectEntity):
     """A writable enum setting of a Toniebox."""
 
-    _attr_has_entity_name = True
+    entity_description: BoxSelectDescription
 
-    def __init__(self, coordinator, hh_id: str, tb_id: str, desc: _TbSelectDesc) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
-        self._desc = desc
-        self._attr_unique_id = f"tb_{tb_id}_{desc.key}"
-        self._attr_translation_key = desc.key
-        self._attr_icon = desc.icon
-        self._attr_options = desc.options
-        self._optimistic: str | None = None
-
-    @property
-    def _tb(self) -> dict:
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("tonieboxes", {}).get(self._tb_id, {})
-        )
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        tb_id: str,
+        description: BoxSelectDescription,
+    ) -> None:
+        """Initialize the select."""
+        super().__init__(coordinator, hh_id, tb_id)
+        self.entity_description = description
+        self._attr_unique_id = f"tb_{tb_id}_{description.key}"
 
     @property
-    def device_info(self) -> dict:
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self._optimistic = None
-        super()._handle_coordinator_update()
-
-    @property
+    @override
     def current_option(self) -> str | None:
+        """Return the setting, None if it is not one of the options."""
         if self._optimistic is not None:
             return self._optimistic
-        val = self._tb.get(self._desc.data_key)
-        if val is not None and str(val) in self._desc.options:
-            return str(val)
-        return self._desc.default if self._desc.default else self._desc.options[0]
+        value = self.entity_description.value_fn(self._tb)
+        if value is None:
+            return self.entity_description.default
+        return value if value in self.entity_description.options else None
 
-    @cloud_action
+    @override
     async def async_select_option(self, option: str) -> None:
-        self._optimistic = option
-        self.async_write_ha_state()
-        await self.coordinator.client.patch_toniebox(
-            self._hh_id, self._tb_id, {self._desc.api_key: option}
+        """Change the setting."""
+        await self._async_apply(
+            option,
+            self.coordinator.client.patch_toniebox(
+                self._hh_id, self._item_id, {self.entity_description.api_key: option}
+            ),
         )
-        await self.coordinator.async_request_refresh()
+
+
+class ContentTonieLanguageSelect(
+    ContentTonieEntity, OptimisticEntity[str], SelectEntity
+):
+    """Language selector for multi-language Content Tonies."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = BOX_LANGUAGES
+    # Hidden by default — only relevant for multi-language Content Tonies
+    _attr_entity_registry_enabled_default = False
+    _attr_translation_key = "language"
+
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, ct_id: str
+    ) -> None:
+        """Initialize the select."""
+        super().__init__(coordinator, hh_id, ct_id)
+        self._attr_unique_id = f"content_{ct_id}_language"
+
+    @property
+    @override
+    def current_option(self) -> str | None:
+        """Return the language, None if it is not one of the options."""
+        if self._optimistic is not None:
+            return self._optimistic
+        # The cloud answers with a full tag like "de-DE".
+        language = str(self._tonie.get("language")).lower()
+        for option in (language, language.split("-", maxsplit=1)[0]):
+            if option in BOX_LANGUAGES:
+                return option
+        return None
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return True if the API returns a language for this Tonie."""
+        return super().available and self._tonie.get("language") is not None
+
+    @override
+    async def async_select_option(self, option: str) -> None:
+        """Change the language."""
+        await self._async_apply(
+            option,
+            self.coordinator.client.patch_content_tonie(
+                self._hh_id, self._item_id, {"language": option}
+            ),
+        )

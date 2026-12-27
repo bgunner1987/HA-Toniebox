@@ -16,7 +16,7 @@ from custom_components.toniebox.const import DOMAIN
 
 from .conftest import CT_ID, HH_ID, MAC_TNG, TB_TNG
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 CREATIVE = "media_player.kreativ_hase"
 TNG_BOX = "media_player.kinderzimmer"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import re
 from unittest.mock import MagicMock
@@ -20,7 +21,7 @@ from custom_components.toniebox.tonie_client import (
     TonieCloudConnectionError,
 )
 
-from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 
 TOKEN_URL = tonie_client._TOKEN_URL
 API = tonie_client._API_BASE
@@ -118,7 +119,7 @@ async def test_refresh_falls_back_to_login(
 
 def AiohttpClientMockResponseFactory(**kwargs):  # noqa: N802 - mirrors the class
     """Build a mock response for side_effect handlers."""
-    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    from pytest_homeassistant.test_util.aiohttp import (
         AiohttpClientMockResponse,
     )
 
@@ -290,3 +291,71 @@ async def test_api_wrappers(
             assert payload == []
         called += 1
     assert called > 60
+
+
+async def test_parallel_requests_renew_the_session_once(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Requests that are rejected together share one new login."""
+    logins = 0
+
+    async def token(method, url, data):
+        nonlocal logins
+        logins += 1
+        return AiohttpClientMockResponseFactory(json={**TOKEN, "access_token": f"token-{logins}"})
+
+    aioclient_mock.post(TOKEN_URL, side_effect=token)
+    await client.authenticate()
+    both_sent = asyncio.Barrier(2)
+
+    async def tonies(method, url, data):
+        if client.access_token == "token-1":
+            await both_sent.wait()
+            return AiohttpClientMockResponseFactory(status=401)
+        return AiohttpClientMockResponseFactory(json=[{"id": "t1"}])
+
+    aioclient_mock.get(f"{API}/households/hh/creativetonies", side_effect=tonies)
+    answers = await asyncio.gather(
+        client.get_creative_tonies("hh"), client.get_creative_tonies("hh")
+    )
+    assert answers == [[{"id": "t1"}], [{"id": "t1"}]]
+    assert logins == 2
+
+
+async def test_change_renews_the_session(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A change is repeated with a new session too, and may be answered without a body."""
+    aioclient_mock.post(TOKEN_URL, json=TOKEN)
+    await client.authenticate()
+    responses = iter([
+        AiohttpClientMockResponseFactory(status=401),
+        AiohttpClientMockResponseFactory(status=200, text=""),
+    ])
+
+    async def patch_box(method, url, data):
+        return next(responses)
+
+    aioclient_mock.patch(f"{API}/households/hh/tonieboxes/tb", side_effect=patch_box)
+    assert await client.patch_toniebox("hh", "tb", {"maxVolume": 50}) == {}
+
+
+@pytest.mark.parametrize("answer", [[], {}, {"access_token": None}])
+async def test_login_without_token(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker, answer: object
+) -> None:
+    """A login answer without a token is an outage, not a wrong password."""
+    aioclient_mock.post(TOKEN_URL, json=answer)
+    with pytest.raises(TonieCloudConnectionError):
+        await client.authenticate()
+
+
+@pytest.mark.parametrize("answer", [{"json": {"creativetonies": "?"}}, {"text": "<html>"}])
+async def test_unexpected_answer(
+    client: TonieCloudClient, aioclient_mock: AiohttpClientMocker, answer: dict
+) -> None:
+    """An answer of the wrong shape is an API error, never an empty list."""
+    aioclient_mock.post(TOKEN_URL, json=TOKEN)
+    aioclient_mock.get(f"{API}/households/hh/creativetonies", **answer)
+    with pytest.raises(TonieCloudAPIError):
+        await client.get_creative_tonies("hh")

@@ -1,179 +1,230 @@
 """Button platform — buttons on their respective devices."""
-from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import override
+
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import TonieboxConfigEntry
-from .entity import TonieboxEntity, cloud_action
-from .content_tonie import ContentTonieTuneRemoveButton
-from .device_info import creative_tonie_device_info, toniebox_device_info, household_device_info, forget_removed_ids
+from .const import SORT_BY_DATE, SORT_BY_FILENAME, SORT_BY_RANDOM, SORT_BY_TITLE
+from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .entity import (
+    BoxEntity,
+    ContentTonieEntity,
+    CreativeTonieEntity,
+    HouseholdEntity,
+    async_add_item_entities,
+    cloud_action,
+)
+from .tonie_client import TonieCloudClient
 
 # Send one action at a time to the Tonie Cloud / ICI broker.
 PARALLEL_UPDATES = 1
 
 
-@dataclass
-class _BtnDesc(ButtonEntityDescription):
-    action: str = ""
-    args: dict = field(default_factory=dict)
-    disabled_default: bool = False
+@dataclass(frozen=True, kw_only=True)
+class ItemButtonDescription(ButtonEntityDescription):
+    """A button of a box or Creative Tonie.
+
+    The key is the last part of the unique id. Every button ends with a refresh;
+    without a press_fn that is all it does.
+    """
+
+    # Called with the client, the household id and the item id
+    press_fn: Callable[[TonieCloudClient, str, str], Awaitable[object]] | None = None
 
 
-_TONIE_BUTTONS = [
-    _BtnDesc(key="clear",         name="Clear All Chapters",  translation_key="clear_chapters",  icon="mdi:delete-sweep",               action="clear", disabled_default=True),
-    _BtnDesc(key="sort_title",    name="Sort by Title",        translation_key="sort_by_title",    icon="mdi:sort-alphabetical-ascending", action="sort", args={"sort_by": "title"}),
-    _BtnDesc(key="sort_filename", name="Sort by Filename",     translation_key="sort_by_filename", icon="mdi:sort-variant",               action="sort", args={"sort_by": "filename"}),
-    _BtnDesc(key="sort_date",     name="Sort by Date",         translation_key="sort_by_date",     icon="mdi:sort-calendar-ascending",    action="sort", args={"sort_by": "date"}),
-    _BtnDesc(key="sort_random",   name="Shuffle Chapters",     translation_key="sort_by_random",   icon="mdi:shuffle",                    action="sort", args={"sort_by": "random"}),
-    _BtnDesc(key="refresh",       name="Refresh",              translation_key="refresh",          icon="mdi:refresh",                    action="refresh"),
-]
+CREATIVE_TONIE_BUTTONS: tuple[ItemButtonDescription, ...] = (
+    ItemButtonDescription(
+        key="clear",
+        translation_key="clear_chapters",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        press_fn=lambda client, hh_id, t_id: client.clear_chapters(hh_id, t_id),
+    ),
+    ItemButtonDescription(
+        key="sort_title",
+        translation_key="sort_by_title",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda client, hh_id, t_id: client.sort_chapters(
+            hh_id, t_id, SORT_BY_TITLE
+        ),
+    ),
+    ItemButtonDescription(
+        key="sort_filename",
+        translation_key="sort_by_filename",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda client, hh_id, t_id: client.sort_chapters(
+            hh_id, t_id, SORT_BY_FILENAME
+        ),
+    ),
+    ItemButtonDescription(
+        key="sort_date",
+        translation_key="sort_by_date",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda client, hh_id, t_id: client.sort_chapters(
+            hh_id, t_id, SORT_BY_DATE
+        ),
+    ),
+    ItemButtonDescription(
+        key="sort_random",
+        translation_key="sort_by_random",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda client, hh_id, t_id: client.sort_chapters(
+            hh_id, t_id, SORT_BY_RANDOM
+        ),
+    ),
+    ItemButtonDescription(
+        key="refresh",
+        translation_key="refresh",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+)
+
+BOX_BUTTONS: tuple[ItemButtonDescription, ...] = (
+    ItemButtonDescription(
+        key="refresh",
+        translation_key="refresh",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    ItemButtonDescription(
+        # Resets all settings except name & language. Deliberately hidden by
+        # default: a destructive action.
+        key="reset",
+        translation_key="factory_reset",
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        press_fn=lambda client, hh_id, tb_id: client.patch_toniebox(
+            hh_id, tb_id, {"reset": True}
+        ),
+    ),
+)
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,
+    entry: TonieboxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Set up the buttons."""
     coordinator = entry.runtime_data
-    entities: list = []
 
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        # Household-level: global refresh button
-        entities.append(HouseholdRefreshButton(coordinator, hh_id))
+    def creative_tonie_entities(hh_id: str, t_id: str) -> list[Entity]:
+        return [
+            CreativeTonieButton(coordinator, hh_id, t_id, description)
+            for description in CREATIVE_TONIE_BUTTONS
+        ]
 
-        # Per Creative Tonie: sort + clear + refresh buttons
-        for t_id in hh.get("creativetonies", {}):
-            for desc in _TONIE_BUTTONS:
-                entities.append(CreativeTonieButton(coordinator, hh_id, t_id, desc))
+    def box_entities(hh_id: str, tb_id: str) -> list[Entity]:
+        return [
+            TonieboxButton(coordinator, hh_id, tb_id, description)
+            for description in BOX_BUTTONS
+        ]
 
-        # Per Toniebox: refresh + reset buttons
-        for tb_id in hh.get("tonieboxes", {}):
-            entities.append(TonieboxRefreshButton(coordinator, hh_id, tb_id))
-            entities.append(TonieboxResetButton(coordinator, hh_id, tb_id))
-
-    # ── Content Tonie buttons ─────────────────────────────────────────────────
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            entities.append(ContentTonieTuneRemoveButton(coordinator, hh_id, ct_id))
-
-    async_add_entities(entities)
-
-    # ── Dynamic registration for Content Tonies ───────────────────────────────
-    known_ct_ids: set[tuple[str, str]] = set()
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            known_ct_ids.add((hh_id, ct_id))
-
-    @callback
-    def _async_add_new_button_entities() -> None:
-        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
-        new_entities: list = []
-        for hh_id, hh in coordinator.data.get("households", {}).items():
-            for ct_id in hh.get("contenttonies", {}):
-                if (hh_id, ct_id) not in known_ct_ids:
-                    known_ct_ids.add((hh_id, ct_id))
-                    new_entities.append(ContentTonieTuneRemoveButton(coordinator, hh_id, ct_id))
-        if new_entities:
-            async_add_entities(new_entities)
-
-    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_button_entities))
+    async_add_item_entities(
+        entry,
+        async_add_entities,
+        {
+            "creativetonies": creative_tonie_entities,
+            "tonieboxes": box_entities,
+            "contenttonies": lambda hh_id, ct_id: [
+                ContentTonieTuneRemoveButton(coordinator, hh_id, ct_id)
+            ],
+        },
+        lambda hh_id: [HouseholdRefreshButton(coordinator, hh_id)],
+    )
 
 
-# ── Household refresh button (on Hub device) ──────────────────────────────────
+class HouseholdRefreshButton(HouseholdEntity, ButtonEntity):
+    """Polls the Tonie Cloud right away."""
 
-class HouseholdRefreshButton(TonieboxEntity, ButtonEntity):
-    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "refresh_all"
-    _attr_icon = "mdi:cloud-sync"
 
-    def __init__(self, coordinator, hh_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
+    def __init__(self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, hh_id)
         self._attr_unique_id = f"hh_{hh_id}_refresh"
 
-    @property
-    def device_info(self) -> dict:
-        return household_device_info(self.coordinator, self._hh_id)
-
-    @cloud_action
+    @override
     async def async_press(self) -> None:
+        """Poll the cloud."""
         await self.coordinator.async_request_refresh()
 
 
-# ── Creative Tonie buttons ────────────────────────────────────────────────────
+class CreativeTonieButton(CreativeTonieEntity, ButtonEntity):
+    """A button of a Creative Tonie."""
 
-class CreativeTonieButton(TonieboxEntity, ButtonEntity):
-    _attr_has_entity_name = True
+    entity_description: ItemButtonDescription
 
-    def __init__(self, coordinator, hh_id: str, t_id: str, desc: _BtnDesc) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._t_id = t_id
-        self.entity_description = desc
-        self._attr_unique_id = f"ct_{t_id}_btn_{desc.key}"
-        if desc.disabled_default:
-            self._attr_entity_registry_enabled_default = False
-
-    @property
-    def device_info(self) -> dict:
-        return creative_tonie_device_info(self.coordinator, self._hh_id, self._t_id)
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        t_id: str,
+        description: ItemButtonDescription,
+    ) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, hh_id, t_id)
+        self.entity_description = description
+        self._attr_unique_id = f"ct_{t_id}_btn_{description.key}"
 
     @cloud_action
+    @override
     async def async_press(self) -> None:
-        client = self.coordinator.client
-        action = self.entity_description.action
-        if action == "clear":
-            await client.clear_chapters(self._hh_id, self._t_id)
-        elif action == "sort":
-            await client.sort_chapters(self._hh_id, self._t_id, self.entity_description.args.get("sort_by", "title"))
+        """Send the request and fetch the result."""
+        if press := self.entity_description.press_fn:
+            await press(self.coordinator.client, self._hh_id, self._item_id)
         await self.coordinator.async_request_refresh()
 
 
-# ── Toniebox refresh button ───────────────────────────────────────────────────
+class TonieboxButton(BoxEntity, ButtonEntity):
+    """A button of a Toniebox."""
 
-class TonieboxRefreshButton(TonieboxEntity, ButtonEntity):
-    _attr_has_entity_name = True
-    _attr_translation_key = "refresh"
-    _attr_icon = "mdi:refresh"
+    entity_description: ItemButtonDescription
 
-    def __init__(self, coordinator, hh_id: str, tb_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
-        self._attr_unique_id = f"tb_{tb_id}_btn_refresh"
-
-    @property
-    def device_info(self) -> dict:
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        tb_id: str,
+        description: ItemButtonDescription,
+    ) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, hh_id, tb_id)
+        self.entity_description = description
+        self._attr_unique_id = f"tb_{tb_id}_btn_{description.key}"
 
     @cloud_action
+    @override
     async def async_press(self) -> None:
+        """Send the request and fetch the result."""
+        if press := self.entity_description.press_fn:
+            await press(self.coordinator.client, self._hh_id, self._item_id)
         await self.coordinator.async_request_refresh()
 
 
-# ── Toniebox settings reset button ────────────────────────────────────────────
+class ContentTonieTuneRemoveButton(ContentTonieEntity, ButtonEntity):
+    """Remove the currently active Tune from this Content Tonie."""
 
-class TonieboxResetButton(TonieboxEntity, ButtonEntity):
-    """Resets all Toniebox settings to factory defaults (except name & language)."""
-    _attr_has_entity_name = True
-    _attr_translation_key = "factory_reset"
-    _attr_icon = "mdi:restore"
-    _attr_entity_registry_enabled_default = False  # deliberately hidden by default — destructive action
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False  # only relevant with a Tune
+    _attr_translation_key = "remove_tune"
 
-    def __init__(self, coordinator, hh_id: str, tb_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
-        self._attr_unique_id = f"tb_{tb_id}_btn_reset"
-
-    @property
-    def device_info(self) -> dict:
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, ct_id: str
+    ) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, hh_id, ct_id)
+        self._attr_unique_id = f"content_{ct_id}_remove_tune"
 
     @cloud_action
+    @override
     async def async_press(self) -> None:
-        await self.coordinator.client.patch_toniebox(
-            self._hh_id, self._tb_id, {"reset": True}
-        )
+        """Remove the Tune."""
+        await self.coordinator.client.delete_tonie_tune(self._hh_id, self._item_id)
         await self.coordinator.async_request_refresh()

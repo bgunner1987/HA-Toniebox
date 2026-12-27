@@ -1,173 +1,196 @@
-"""Shared device_info helpers for all Toniebox platforms.
+"""Devices of the Toniebox integration.
 
 Device hierarchy in Home Assistant:
-  Haushalt [Hub/Service]
-    ├── Toniebox (Gerät, model="Toniebox")
-    │     ├── entities: media_player, LED switch, mute switch, firmware sensor, last-seen sensor, refresh button
-    │     └── Headphones (Sub-Device, model="Tonie Headphones")
-    │           entities: connected binary_sensor, battery sensor, color sensor
-    └── Creative Tonie (Gerät, model="Creative Tonie")
-          entities: media_player, chapter sensors, sort/clear buttons, private/live switches
+  Household [Hub/Service]
+    ├── Toniebox
+    │     └── Headphones (Toniebox 2 only)
+    ├── Creative Tonie
+    ├── Content Tonie
+    └── Content Disc
 
-All device_info dicts call these helpers so the hierarchy is defined in ONE place.
+Everything that needs a device goes through these helpers, so the hierarchy is
+defined in ONE place.
 """
-from __future__ import annotations
 
+from collections.abc import Iterator
+
+from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 
-from .const import DOMAIN
+from .const import DOMAIN, is_tng_box
+from .coordinator import TonieboxDataUpdateCoordinator
+from .models import Source, Tonie
 
-
-def _via_device_id(coordinator, parent_identifier: str) -> dict:
-    """Resolve a parent device's via-device kwarg for DeviceInfo.
-
-    HA 2026.9 deprecated DeviceInfo's "via_device" (an identifiers tuple,
-    resolved for us) in favor of "via_device_id" (the parent's actual
-    DeviceEntry.id, which we must resolve ourselves); via_device is removed
-    in 2027.8.0. async_get_device_by_identifier only exists on 2026.8+, so
-    fall back to the old key on older HA.
-    """
-    dev_reg = dr.async_get(coordinator.hass)
-    if hasattr(dev_reg, "async_get_device_by_identifier"):
-        parent = _get_device(coordinator, parent_identifier)
-        return {"via_device_id": parent.id} if parent else {}
-    return {"via_device": (DOMAIN, parent_identifier)}
+_MANUFACTURER = "Boxine GmbH"
 
 
-def _get_device(coordinator, identifier: str) -> dr.DeviceEntry | None:
-    """Return this config entry's device with the given identifier, or None.
-
-    DeviceRegistry.async_get_device(identifiers=...) is deprecated and stops
-    working in Home Assistant 2027.8.0; async_get_device_by_identifier replaces
-    it (available since 2026.8). Older versions only have the old call.
-    """
-    dev_reg = dr.async_get(coordinator.hass)
-    if hasattr(dev_reg, "async_get_device_by_identifier"):
-        return dev_reg.async_get_device_by_identifier(
-            (DOMAIN, identifier), coordinator.entry.entry_id
-        )
-    return dev_reg.async_get_device(identifiers={(DOMAIN, identifier)})
-
-
-def forget_removed_ids(
-    coordinator, known: set[tuple[str, str]], category: str, prefix: str
-) -> None:
-    """Drop (hh_id, item_id) keys whose item and device are both gone.
-
-    Platforms remember which dynamic Content Tonies / Discs they already
-    created entities for. Once such a device was removed (automatically or by
-    the user), the key must be forgotten so the entities are re-created if the
-    Tonie is ever added to the household again.
-    """
-    households = coordinator.data.get("households", {})
-    for key in list(known):
-        hh_id, item_id = key
-        if item_id in households.get(hh_id, {}).get(category, {}):
-            continue
-        if _get_device(coordinator, f"{prefix}{item_id}") is None:
-            known.discard(key)
-
-
-def household_device_info(coordinator, hh_id: str) -> dict:
-    """Hub device — the Toniebox cloud household."""
-    hh = coordinator.data.get("households", {}).get(hh_id, {})
-    return {
-        "identifiers": {(DOMAIN, f"hh_{hh_id}")},
-        "name": hh.get("name", "Toniebox Haushalt"),
-        "manufacturer": "Boxine GmbH",
-        "model": "Toniebox Cloud",
-        "entry_type": "service",
-    }
-
-
-def toniebox_device_info(coordinator, hh_id: str, tb_id: str) -> dict:
-    """Physical Toniebox speaker — child of household hub."""
-    tb = (
-        coordinator.data
-        .get("households", {}).get(hh_id, {})
-        .get("tonieboxes", {}).get(tb_id, {})
+def _get_device(
+    coordinator: TonieboxDataUpdateCoordinator, identifier: str
+) -> dr.DeviceEntry | None:
+    """Return this config entry's device with the given identifier, or None."""
+    return dr.async_get(coordinator.hass).async_get_device_by_identifier(
+        (DOMAIN, identifier), coordinator.config_entry.entry_id
     )
-    fw = tb.get("firmware", {})
-    mac = tb.get("mac_address")
-    sw_version = (
-        tb.get("firmware_version")
-        or fw.get("version")
-        or fw.get("toniesVersion")
+
+
+def device_exists(coordinator: TonieboxDataUpdateCoordinator, identifier: str) -> bool:
+    """Return True while Home Assistant knows a device with this identifier."""
+    return _get_device(coordinator, identifier) is not None
+
+
+def _child_device(
+    coordinator: TonieboxDataUpdateCoordinator,
+    parent: str,
+    identifier: str,
+    name: str,
+    model: str,
+) -> DeviceInfo:
+    """Describe a device that is reached through another one."""
+    info = DeviceInfo(
+        identifiers={(DOMAIN, identifier)},
+        name=name,
+        manufacturer=_MANUFACTURER,
+        model=model,
     )
-    info = {
-        "identifiers": {(DOMAIN, f"tb_{tb_id}")},
-        "name": tb.get("name", "Toniebox"),
-        "manufacturer": "Boxine GmbH",
-        "model": "Toniebox",
-        "serial_number": tb_id,
-        "sw_version": sw_version,
-        **_via_device_id(coordinator, f"hh_{hh_id}"),
-    }
-    if mac:
-        info["connections"] = {(dr.CONNECTION_NETWORK_MAC, mac.lower())}
+    if parent_device := _get_device(coordinator, parent):
+        info.via_device_id = parent_device.id
     return info
 
 
-def headphones_device_info(coordinator, hh_id: str, tb_id: str) -> dict:
-    """Headphones sub-device — child of the Toniebox it is connected to."""
-    tb = (
-        coordinator.data
-        .get("households", {}).get(hh_id, {})
-        .get("tonieboxes", {}).get(tb_id, {})
+def forget_removed_ids(
+    coordinator: TonieboxDataUpdateCoordinator,
+    known: set[tuple[str, str]],
+    category: Source,
+    prefix: str,
+) -> None:
+    """Drop (hh_id, item_id) keys whose item and device are both gone.
+
+    Platforms remember which items they already created entities for. Once such
+    a device was removed (automatically or by the user), the key must be
+    forgotten so the entities are re-created if the item is ever added to the
+    household again.
+    """
+    households = coordinator.data["households"]
+    for key in list(known):
+        hh_id, item_id = key
+        if hh_id in households and item_id in households[hh_id][category]:
+            continue
+        if not device_exists(coordinator, f"{prefix}{item_id}"):
+            known.discard(key)
+
+
+def household_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str
+) -> DeviceInfo:
+    """Hub device — the Toniebox cloud household."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"hh_{hh_id}")},
+        name=coordinator.data["households"][hh_id]["name"],
+        manufacturer=_MANUFACTURER,
+        model="Toniebox Cloud",
+        entry_type=DeviceEntryType.SERVICE,
     )
-    tb_name = tb.get("name", "Toniebox")
-    return {
-        "identifiers": {(DOMAIN, f"tb_{tb_id}_headphones")},
-        "name": f"{tb_name} Headphones",
-        "manufacturer": "Boxine GmbH",
-        "model": "Tonie Headphones",
-        **_via_device_id(coordinator, f"tb_{tb_id}"),
-    }
 
 
-def creative_tonie_device_info(coordinator, hh_id: str, t_id: str) -> dict:
-    """Creative Tonie figurine — child of household hub."""
-    tonie = (
-        coordinator.data
-        .get("households", {}).get(hh_id, {})
-        .get("creativetonies", {}).get(t_id, {})
+def toniebox_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str, tb_id: str
+) -> DeviceInfo:
+    """Physical Toniebox speaker — child of household hub."""
+    box = coordinator.data["households"][hh_id]["tonieboxes"][tb_id]
+    firmware = box["firmware"]
+    info = _child_device(
+        coordinator, f"hh_{hh_id}", f"tb_{tb_id}", box["name"], "Toniebox"
     )
-    return {
-        "identifiers": {(DOMAIN, f"ct_{t_id}")},
-        "name": tonie.get("name", "Creative Tonie"),
-        "manufacturer": "Boxine GmbH",
-        "model": "Creative Tonie",
-        **_via_device_id(coordinator, f"hh_{hh_id}"),
-    }
-
-
-def disc_device_info(coordinator, hh_id: str, disc_id: str) -> dict:
-    """Content Disc — child of household hub."""
-    disc = (
-        coordinator.data
-        .get("households", {}).get(hh_id, {})
-        .get("discs", {}).get(disc_id, {})
+    info.serial_number = tb_id
+    info.sw_version = (
+        box["firmware_version"]
+        or firmware.get("version")
+        or firmware.get("toniesVersion")
     )
-    return {
-        "identifiers": {(DOMAIN, f"disc_{disc_id}")},
-        "name": disc.get("name", "Content Disc"),
-        "manufacturer": "Boxine GmbH",
-        "model": "Content Disc",
-        **_via_device_id(coordinator, f"hh_{hh_id}"),
-    }
+    if mac := box["mac_address"]:
+        info.connections = {(dr.CONNECTION_NETWORK_MAC, mac.lower())}
+    return info
 
 
-def content_tonie_device_info(coordinator, hh_id: str, ct_id: str) -> dict:
-    """Content Tonie figurine — child of household hub."""
-    ct = (
-        coordinator.data
-        .get("households", {}).get(hh_id, {})
-        .get("contenttonies", {}).get(ct_id, {})
+def headphones_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str, tb_id: str
+) -> DeviceInfo:
+    """Headphones — reached through the Toniebox they are connected to."""
+    box = coordinator.data["households"][hh_id]["tonieboxes"][tb_id]
+    return _child_device(
+        coordinator,
+        f"tb_{tb_id}",
+        f"tb_{tb_id}_headphones",
+        f"{box['name']} Headphones",
+        "Tonie Headphones",
     )
-    return {
-        "identifiers": {(DOMAIN, f"content_{ct_id}")},
-        "name": ct.get("name", "Content Tonie"),
-        "manufacturer": "Boxine GmbH",
-        "model": "Content Tonie",
-        **_via_device_id(coordinator, f"hh_{hh_id}"),
-    }
+
+
+def _figure_device_info(
+    coordinator: TonieboxDataUpdateCoordinator,
+    hh_id: str,
+    tonie: Tonie,
+    prefix: str,
+    model: str,
+) -> DeviceInfo:
+    """Describe a figure or disc — child of household hub."""
+    return _child_device(
+        coordinator, f"hh_{hh_id}", f"{prefix}{tonie['id']}", tonie["name"], model
+    )
+
+
+def creative_tonie_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str, t_id: str
+) -> DeviceInfo:
+    """Creative Tonie figurine."""
+    tonie = coordinator.data["households"][hh_id]["creativetonies"][t_id]
+    return _figure_device_info(coordinator, hh_id, tonie, "ct_", "Creative Tonie")
+
+
+def content_tonie_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str, ct_id: str
+) -> DeviceInfo:
+    """Content Tonie figurine."""
+    tonie = coordinator.data["households"][hh_id]["contenttonies"][ct_id]
+    return _figure_device_info(coordinator, hh_id, tonie, "content_", "Content Tonie")
+
+
+def disc_device_info(
+    coordinator: TonieboxDataUpdateCoordinator, hh_id: str, disc_id: str
+) -> DeviceInfo:
+    """Content Disc."""
+    disc = coordinator.data["households"][hh_id]["discs"][disc_id]
+    return _figure_device_info(coordinator, hh_id, disc, "disc_", "Content Disc")
+
+
+def _parents_first(
+    coordinator: TonieboxDataUpdateCoordinator,
+) -> Iterator[DeviceInfo]:
+    """Describe every device; lazily, as children look up their parent's id."""
+    for hh_id, household in coordinator.data["households"].items():
+        yield household_device_info(coordinator, hh_id)
+        for tb_id, box in household["tonieboxes"].items():
+            yield toniebox_device_info(coordinator, hh_id, tb_id)
+            if is_tng_box(box):
+                yield headphones_device_info(coordinator, hh_id, tb_id)
+        for t_id in household["creativetonies"]:
+            yield creative_tonie_device_info(coordinator, hh_id, t_id)
+        for ct_id in household["contenttonies"]:
+            yield content_tonie_device_info(coordinator, hh_id, ct_id)
+        for disc_id in household["discs"]:
+            yield disc_device_info(coordinator, hh_id, disc_id)
+
+
+@callback
+def async_update_devices(coordinator: TonieboxDataUpdateCoordinator) -> None:
+    """Create new devices and update names and firmware versions.
+
+    Runs before the platforms add their entities, so every parent exists when a
+    child device links to it.
+    """
+    registry = dr.async_get(coordinator.hass)
+    for info in _parents_first(coordinator):
+        registry.async_get_or_create_from_info(
+            config_entry_id=coordinator.config_entry.entry_id, device_info=info
+        )

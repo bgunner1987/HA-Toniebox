@@ -1,6 +1,5 @@
 # Integration Quality Scale status of this custom integration.
 # Rules: https://developers.home-assistant.io/docs/core/integration-quality-scale/rules
-# Only the Bronze and Silver tiers have been assessed; Gold and Platinum are open.
 rules:
   # Bronze
   action-setup:
@@ -8,29 +7,37 @@ rules:
     comment: All actions are registered in async_setup (services.py), not per config entry.
   appropriate-polling:
     status: done
-    comment: The cloud is polled every 5 minutes; TNG boxes push live data over ICI/MQTT.
+    comment: The cloud is polled every 5 minutes; a Toniebox 2 pushes live data over ICI/MQTT.
   brands:
     status: done
     comment: Icon and logo ship in the brand/ folder of the integration.
   common-modules:
     status: done
-    comment: Coordinator in coordinator.py, base entity in entity.py.
-  config-flow-test-coverage: done
+    comment: Coordinator in coordinator.py, base entities in entity.py.
+  config-flow-test-coverage:
+    status: done
+    comment: User, reauth and reconfigure steps with error recovery and duplicate accounts.
   config-flow:
     status: done
-    comment: User and reauth steps with data_description for every field.
+    comment: User, reauth and reconfigure steps with data_description for every field.
   dependency-transparency:
     status: done
-    comment: The only requirement is paho-mqtt from PyPI.
+    comment: The only requirement is aiomqtt (BSD-3-Clause) from PyPI, built on paho-mqtt.
   docs-actions: done
+  docs-conditions:
+    status: exempt
+    comment: The integration does not provide any conditions.
   docs-high-level-description: done
   docs-installation-instructions: done
   docs-removal-instructions: done
+  docs-triggers:
+    status: exempt
+    comment: The integration does not provide any triggers.
   entity-event-setup:
     status: done
     comment: >-
-      Entities do not subscribe to events themselves. The coordinator owns the
-      ICI subscription and stops it through entry.async_on_unload.
+      Entities only subscribe to the coordinator, in async_added_to_hass. The
+      coordinator owns the ICI connection and closes it when the entry unloads.
   entity-unique-id: done
   has-entity-name: done
   runtime-data: done
@@ -49,7 +56,7 @@ rules:
     status: done
     comment: >-
       Invalid input raises ServiceValidationError, cloud failures raise
-      HomeAssistantError, both with translated messages.
+      HomeAssistantError.
   config-entry-unloading: done
   docs-configuration-parameters:
     status: exempt
@@ -57,15 +64,75 @@ rules:
   docs-installation-parameters: done
   entity-unavailable:
     status: done
-    comment: Entities follow the coordinator and become unavailable when a cloud update fails.
+    comment: >-
+      Entities are unavailable when the cloud update or the request they depend
+      on fails, or when their item left the account.
   integration-owner: done
   log-when-unavailable:
     status: done
     comment: >-
-      The coordinator logs an outage once and the recovery once; the ICI client
-      warns once per interruption and logs the reconnect once.
+      The coordinator and the ICI client each log an interruption once and the
+      recovery once, at info level.
   parallel-updates: done
   reauthentication-flow: done
   test-coverage:
     status: done
-    comment: The tests in tests/ cover more than 95 percent of the integration.
+    comment: Every module is covered by more than 95 percent.
+
+  # Gold
+  devices: done
+  diagnostics:
+    status: done
+    comment: Personal data, names and all identifiers are redacted.
+  discovery-update-info:
+    status: exempt
+    comment: The integration talks to a cloud account and stores no network address.
+  discovery:
+    status: exempt
+    comment: >-
+      The integration connects to a tonies cloud account, which cannot be
+      discovered in the network.
+  docs-data-update: done
+  docs-examples: done
+  docs-known-limitations: done
+  docs-supported-devices: done
+  docs-supported-functions: done
+  docs-troubleshooting: done
+  docs-use-cases: done
+  dynamic-devices:
+    status: done
+    comment: >-
+      New households, boxes, figures, discs and bedtime schedules get their
+      entities with the next update.
+  entity-category: done
+  entity-device-class: done
+  entity-disabled-by-default: done
+  entity-translations: done
+  exception-translations: done
+  icon-translations: done
+  reconfiguration-flow:
+    status: done
+    comment: The password can be changed; the account is the identity of the entry.
+  repair-issues:
+    status: exempt
+    comment: >-
+      The only problem a user can fix is a rejected login, which is handled by
+      the reauthentication flow.
+  stale-devices:
+    status: done
+    comment: >-
+      Devices that left the account are removed after a complete update; a
+      failed request never removes any.
+
+  # Platinum
+  async-dependency:
+    status: done
+    comment: >-
+      aiomqtt is an asyncio library. The REST and GraphQL calls use the aiohttp
+      session of Home Assistant.
+  inject-websession:
+    status: done
+    comment: The client gets the session of async_get_clientsession. MQTT is not HTTP.
+  strict-typing:
+    status: done
+    comment: Checked with the strict mypy settings of core; aiomqtt ships py.typed.

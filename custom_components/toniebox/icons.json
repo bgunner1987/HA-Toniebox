@@ -1,0 +1,296 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "currently_active": {
+        "default": "mdi:play-circle-outline"
+      },
+      "headphones_connected": {
+        "default": "mdi:headphones",
+        "state": {
+          "off": "mdi:headphones-off"
+        }
+      },
+      "led_active": {
+        "default": "mdi:led-on",
+        "state": {
+          "off": "mdi:led-off"
+        }
+      },
+      "locked_household": {
+        "default": "mdi:lock",
+        "state": {
+          "off": "mdi:lock-open-variant"
+        }
+      },
+      "online": {
+        "default": "mdi:wifi",
+        "state": {
+          "off": "mdi:wifi-off"
+        }
+      },
+      "sleeptimer_active": {
+        "default": "mdi:timer-outline"
+      },
+      "transcoding_active": {
+        "default": "mdi:cog-sync-outline"
+      }
+    },
+    "button": {
+      "clear_chapters": {
+        "default": "mdi:delete-sweep"
+      },
+      "factory_reset": {
+        "default": "mdi:restore"
+      },
+      "refresh": {
+        "default": "mdi:refresh"
+      },
+      "refresh_all": {
+        "default": "mdi:cloud-sync"
+      },
+      "remove_tune": {
+        "default": "mdi:music-off"
+      },
+      "sort_by_date": {
+        "default": "mdi:sort-calendar-ascending"
+      },
+      "sort_by_filename": {
+        "default": "mdi:sort-variant"
+      },
+      "sort_by_random": {
+        "default": "mdi:shuffle"
+      },
+      "sort_by_title": {
+        "default": "mdi:sort-alphabetical-ascending"
+      }
+    },
+    "image": {
+      "toniebox_image": {
+        "default": "mdi:image"
+      }
+    },
+    "number": {
+      "bedtime_lightring_brightness": {
+        "default": "mdi:brightness-3"
+      },
+      "bedtime_max_headphone_volume": {
+        "default": "mdi:headphones"
+      },
+      "bedtime_max_volume": {
+        "default": "mdi:volume-low"
+      },
+      "lightring_brightness": {
+        "default": "mdi:brightness-5"
+      },
+      "max_headphone_volume": {
+        "default": "mdi:headphones"
+      },
+      "max_volume": {
+        "default": "mdi:volume-high"
+      }
+    },
+    "select": {
+      "age_mode": {
+        "default": "mdi:baby-face-outline"
+      },
+      "language": {
+        "default": "mdi:translate"
+      },
+      "led_level": {
+        "default": "mdi:led-on"
+      },
+      "skipping_direction": {
+        "default": "mdi:gesture-tap"
+      },
+      "tap_direction": {
+        "default": "mdi:gesture-tap"
+      }
+    },
+    "sensor": {
+      "account": {
+        "default": "mdi:account"
+      },
+      "audio_output": {
+        "default": "mdi:speaker"
+      },
+      "battery_status": {
+        "default": "mdi:battery-charging"
+      },
+      "bedtime_color": {
+        "default": "mdi:palette"
+      },
+      "chapter_count": {
+        "default": "mdi:format-list-numbered"
+      },
+      "children": {
+        "default": "mdi:account-child"
+      },
+      "content_tonies": {
+        "default": "mdi:music-box"
+      },
+      "current_box": {
+        "default": "mdi:speaker-wireless"
+      },
+      "current_tonie": {
+        "default": "mdi:music-note"
+      },
+      "current_tonie_id": {
+        "default": "mdi:identifier"
+      },
+      "discs": {
+        "default": "mdi:disc"
+      },
+      "features": {
+        "default": "mdi:feature-search-outline"
+      },
+      "firmware": {
+        "default": "mdi:chip"
+      },
+      "free_minutes": {
+        "default": "mdi:clock-plus-outline"
+      },
+      "generation": {
+        "default": "mdi:information-outline"
+      },
+      "headphones_color": {
+        "default": "mdi:palette"
+      },
+      "last_battery_status": {
+        "default": "mdi:battery-charging-outline"
+      },
+      "last_online": {
+        "default": "mdi:clock-check-outline"
+      },
+      "last_seen": {
+        "default": "mdi:clock-outline"
+      },
+      "members": {
+        "default": "mdi:account-group"
+      },
+      "next_alarm": {
+        "default": "mdi:alarm"
+      },
+      "notifications": {
+        "default": "mdi:bell"
+      },
+      "online_status": {
+        "default": "mdi:cloud-check-outline"
+      },
+      "pending_invitations": {
+        "default": "mdi:email-plus"
+      },
+      "registered_at": {
+        "default": "mdi:calendar-clock"
+      },
+      "sales_id": {
+        "default": "mdi:barcode"
+      },
+      "settings_applied": {
+        "default": "mdi:check-circle-outline"
+      },
+      "setup_wifi": {
+        "default": "mdi:wifi"
+      },
+      "timezone": {
+        "default": "mdi:map-clock"
+      },
+      "tonieboxes": {
+        "default": "mdi:speaker-multiple"
+      },
+      "tonies": {
+        "default": "mdi:teddy-bear"
+      },
+      "total_duration": {
+        "default": "mdi:timer-outline"
+      },
+      "transcoding": {
+        "default": "mdi:cog-sync-outline"
+      }
+    },
+    "switch": {
+      "accelerometer": {
+        "default": "mdi:axis-arrow"
+      },
+      "bedtime_schedule": {
+        "default": "mdi:alarm"
+      },
+      "live": {
+        "default": "mdi:broadcast"
+      },
+      "lock_household": {
+        "default": "mdi:lock-outline",
+        "state": {
+          "off": "mdi:lock-open-variant-outline"
+        }
+      },
+      "offline_mode": {
+        "default": "mdi:cloud-off-outline"
+      },
+      "private": {
+        "default": "mdi:lock"
+      },
+      "scrubbing": {
+        "default": "mdi:fast-forward"
+      },
+      "shuffle_on_swap": {
+        "default": "mdi:shuffle-variant"
+      },
+      "skipping": {
+        "default": "mdi:skip-next"
+      }
+    }
+  },
+  "services": {
+    "accept_invitation": {
+      "service": "mdi:email-check"
+    },
+    "apply_tune": {
+      "service": "mdi:music-note-plus"
+    },
+    "clear_chapters": {
+      "service": "mdi:delete-sweep"
+    },
+    "decline_invitation": {
+      "service": "mdi:email-remove"
+    },
+    "delete_bedtime_schedule": {
+      "service": "mdi:calendar-remove"
+    },
+    "dismiss_all_notifications": {
+      "service": "mdi:bell-off"
+    },
+    "move_chapter": {
+      "service": "mdi:swap-vertical"
+    },
+    "redeem_content_token": {
+      "service": "mdi:ticket-confirmation"
+    },
+    "redeem_voucher": {
+      "service": "mdi:ticket-percent"
+    },
+    "remove_chapter": {
+      "service": "mdi:playlist-remove"
+    },
+    "remove_tune": {
+      "service": "mdi:music-note-off"
+    },
+    "rename_tonie": {
+      "service": "mdi:rename"
+    },
+    "rename_toniebox": {
+      "service": "mdi:rename"
+    },
+    "set_bedtime_schedule": {
+      "service": "mdi:calendar-edit"
+    },
+    "sleeptimer": {
+      "service": "mdi:timer-outline"
+    },
+    "sort_chapters": {
+      "service": "mdi:sort"
+    },
+    "upload_audio": {
+      "service": "mdi:upload"
+    }
+  }
+}

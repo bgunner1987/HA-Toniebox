@@ -20,7 +20,7 @@ from homeassistant.core import HomeAssistant
 from custom_components.toniebox.const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
 from custom_components.toniebox.tonie_client import TonieCloudClient
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 USERNAME = "parent@example.com"
 PASSWORD = "secret"
@@ -228,7 +228,7 @@ def mock_ici() -> Generator[MagicMock]:
         ici = cls.return_value
         ici.connect = AsyncMock()
         ici.disconnect = AsyncMock()
-        ici.publish_command = MagicMock(return_value=True)
+        ici.publish_command = AsyncMock(return_value=True)
         ici.on_token_refreshed = MagicMock()
         yield ici
 

@@ -1,18 +1,18 @@
 """Image platform — Toniebox preview image based on bleColorId."""
-from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
-from datetime import datetime, timezone
+from typing import Any, override
 
-import httpx
+import httpx2
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import dt as dt_util
 
-from .coordinator import TonieboxConfigEntry
-from .entity import TonieboxEntity
-from .device_info import toniebox_device_info
+from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .entity import BoxEntity, async_add_item_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,58 +42,49 @@ BLE_COLOR_NAMES: dict[int, str] = {
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,
+    entry: TonieboxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Set up the images."""
     coordinator = entry.runtime_data
-    # The preview thumbnails were fetched once by the coordinator during the
-    # first refresh, so setting up this platform needs no network request.
-    async_add_entities(
-        TonieboxImage(coordinator, hh_id, tb_id, coordinator.box_previews)
-        for hh_id, hh in coordinator.data.get("households", {}).items()
-        for tb_id in hh.get("tonieboxes", {})
+    async_add_item_entities(
+        entry,
+        async_add_entities,
+        {"tonieboxes": lambda hh_id, tb_id: [TonieboxImage(coordinator, hh_id, tb_id)]},
     )
 
 
-class TonieboxImage(TonieboxEntity, ImageEntity):
+class TonieboxImage(BoxEntity, ImageEntity):
     """Preview image of a Toniebox based on its color (bleColorId)."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "toniebox_image"
 
-    def __init__(self, coordinator, hh_id, tb_id, previews: dict[int, str]):
-        TonieboxEntity.__init__(self, coordinator)
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, tb_id: str
+    ) -> None:
+        """Initialize the image."""
+        BoxEntity.__init__(self, coordinator, hh_id, tb_id)
         ImageEntity.__init__(self, coordinator.hass)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
-        self._previews = previews
         self._image_cache: tuple[tuple[str, ...], bytes] | None = None
+        # Kept as it is: a new unique id would orphan the existing entities.
+        # pylint: disable-next=home-assistant-entity-unique-id-redundant-platform
         self._attr_unique_id = f"tb_{tb_id}_image"
         # Use current time so HA treats the image as fresh on first load
-        self._attr_image_last_updated = datetime.now(timezone.utc)
-
-    @property
-    def _tb(self):
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("tonieboxes", {}).get(self._tb_id, {})
-        )
-
-    @property
-    def device_info(self):
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
+        self._attr_image_last_updated = dt_util.utcnow()
 
     def _candidate_urls(self) -> tuple[str, ...]:
         """Image URLs in order of preference, without duplicates."""
         color_id = self._tb.get("ble_color_id")
         urls = (
-            self._previews.get(color_id),
-            BLE_COLOR_THUMBNAILS.get(color_id),
+            self.coordinator.box_previews.get(color_id) if color_id is not None else "",
+            BLE_COLOR_THUMBNAILS.get(color_id) if color_id is not None else "",
             # API imageUrl (classic boxes and unknown TNG colors)
             self._tb.get("image_url"),
         )
-        return tuple(dict.fromkeys(u for u in urls if u))
+        return tuple(dict.fromkeys(url for url in urls if url))
 
+    @override
     async def async_image(self) -> bytes | None:
         """Return the first candidate image that actually loads."""
         candidates = self._candidate_urls()
@@ -101,14 +92,18 @@ class TonieboxImage(TonieboxEntity, ImageEntity):
             return self._image_cache[1]
         for url in candidates:
             try:
-                response = await self._client.get(url, timeout=10, follow_redirects=True)
+                response = await self._client.get(
+                    url, timeout=10, follow_redirects=True
+                )
                 response.raise_for_status()
-            except httpx.HTTPError as err:
+            except httpx2.HTTPError as err:
                 _LOGGER.debug("Toniebox image %s not available: %s", url, err)
                 continue
             content_type = response.headers.get("content-type", "").split(";")[0]
             if not content_type.startswith("image/"):
-                _LOGGER.debug("Toniebox image %s is not an image (%s)", url, content_type)
+                _LOGGER.debug(
+                    "Toniebox image %s is not an image (%s)", url, content_type
+                )
                 continue
             self._attr_content_type = content_type
             self._image_cache = (candidates, response.content)
@@ -116,11 +111,13 @@ class TonieboxImage(TonieboxEntity, ImageEntity):
         return None
 
     @property
-    def extra_state_attributes(self):
+    @override
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Return the color of the box."""
         color_id = self._tb.get("ble_color_id")
         if color_id is None:
             return {}
-        attrs: dict = {"ble_color_id": color_id}
+        attributes: dict[str, Any] = {"ble_color_id": color_id}
         if color_id in BLE_COLOR_NAMES:
-            attrs["color_name"] = BLE_COLOR_NAMES[color_id]
-        return attrs
+            attributes["color_name"] = BLE_COLOR_NAMES[color_id]
+        return attributes

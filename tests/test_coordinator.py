@@ -22,7 +22,7 @@ from custom_components.toniebox.tonie_client import TonieCloudConnectionError
 from . import conftest
 from .conftest import CONTENT_ID, CT_ID, DISC_ID, HH_ID, MAC_TNG, TB_CLASSIC, TB_TNG
 
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
@@ -273,10 +273,43 @@ async def test_partial_failures_keep_entities(
     await _poll(hass, freezer)
     coordinator = init_integration.runtime_data
     assert coordinator.last_update_success
-    assert hass.states.get("sensor.familie_tonieboxes").state == "0"
+    # An outdated count or setting is not shown as if it were current.
+    assert hass.states.get("sensor.familie_tonieboxes").state == STATE_UNAVAILABLE
+    assert hass.states.get("media_player.kinderzimmer").state == STATE_UNAVAILABLE
+    # What the other requests deliver stays available.
+    assert hass.states.get("sensor.familie_children").state == "1"
     assert device_registry.async_get_device_by_identifier(
         (DOMAIN, f"ct_{CT_ID}"), init_integration.entry_id
     )
+
+
+async def test_failed_counts_are_unavailable(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A count whose request failed is not shown as 0."""
+    counts = {
+        "sensor.familie_children": ("get_children", "1"),
+        "sensor.familie_members": ("get_memberships", "2"),
+        "sensor.familie_notifications": ("get_notifications", "1"),
+        "sensor.familie_pending_invitations": ("get_invitations", "0"),
+    }
+    for method, _ in counts.values():
+        getattr(mock_client, method).side_effect = TonieCloudConnectionError("HTTP 502")
+    mock_client.get_me.side_effect = TonieCloudConnectionError("HTTP 502")
+    account = hass.states.get("sensor.familie_account").state
+    await _poll(hass, freezer)
+    for entity_id in counts:
+        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE, entity_id
+    assert hass.states.get("sensor.familie_account").state == account
+
+    for method, _ in counts.values():
+        getattr(mock_client, method).side_effect = None
+    await _poll(hass, freezer)
+    for entity_id, (_, state) in counts.items():
+        assert hass.states.get(entity_id).state == state, entity_id
 
 
 async def test_bedtime_schedule_failure_keeps_previous(
@@ -401,7 +434,7 @@ async def test_ici_commands_without_client(
     coordinator = init_integration.runtime_data
     coordinator.ici_client = None
     with pytest.raises(HomeAssistantError):
-        coordinator.ici_set_volume_level(MAC, 3)
+        await coordinator.async_ici_set_volume_level(MAC, 3)
 
 
 async def test_previews_optional(

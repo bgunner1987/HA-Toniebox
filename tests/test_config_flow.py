@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import ConfigEntryState, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
@@ -18,7 +18,7 @@ from custom_components.toniebox.tonie_client import (
 
 from .conftest import PASSWORD, USERNAME
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 
 @pytest.fixture(autouse=True)
@@ -118,3 +118,44 @@ async def test_reauth_flow(
     assert result["reason"] == "reauth_successful"
     assert config_entry.data == {CONF_USERNAME: USERNAME, CONF_PASSWORD: "new-secret"}
     await hass.async_block_till_done()  # the entry is reloaded with the new password
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (TonieCloudAuthError("invalid_grant"), "invalid_auth"),
+        (TonieCloudConnectionError("HTTP 503"), "cannot_connect"),
+        (RuntimeError("boom"), "unknown"),
+    ],
+)
+async def test_reconfigure_flow(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    mock_client: MagicMock,
+    error: Exception,
+    reason: str,
+) -> None:
+    """The password can be changed without a rejected login first."""
+    result = await init_integration.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["description_placeholders"]["username"] == USERNAME
+
+    mock_client.authenticate.side_effect = error
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PASSWORD: "wrong"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"base": reason}
+    assert init_integration.data[CONF_PASSWORD] == PASSWORD
+
+    mock_client.authenticate.side_effect = None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_PASSWORD: "new-secret"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert init_integration.data == {CONF_USERNAME: USERNAME, CONF_PASSWORD: "new-secret"}
+    await hass.async_block_till_done()
+    assert init_integration.state is ConfigEntryState.LOADED

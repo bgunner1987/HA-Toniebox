@@ -1,15 +1,26 @@
 {
   "domain": "toniebox",
   "name": "Toniebox",
+  "categories": [
+    "media_entertainment.speakers_audio"
+  ],
   "codeowners": [
     "@git4sim"
   ],
   "config_flow": true,
-  "dependencies": [],
+  "connectivity": [
+    "cloud"
+  ],
   "documentation": "https://github.com/git4sim/HA-Toniebox",
   "integration_type": "hub",
   "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/git4sim/HA-Toniebox/issues",
-  "requirements": ["paho-mqtt>=2.0"],
-  "version": "4.2.0"
+  "loggers": [
+    "mqtt"
+  ],
+  "quality_scale": "platinum",
+  "requirements": [
+    "aiomqtt==2.5.1"
+  ],
+  "version": "4.3.0"
 }

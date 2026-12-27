@@ -22,6 +22,16 @@
         "data_description": {
           "password": "La password attuale del tuo account Tonies."
         }
+      },
+      "reconfigure": {
+        "title": "Cambia la password",
+        "description": "Inserisci la password attuale dell'account Tonies {username}. Per usare un altro account, aggiungilo come nuova voce.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "La password attuale del tuo account Tonies."
+        }
       }
     },
     "error": {
@@ -30,8 +40,7 @@
       "unknown": "Si è verificato un errore imprevisto."
     },
     "abort": {
-      "already_configured": "Questo account Toniebox è già configurato.",
-      "reauth_successful": "La riautenticazione è avvenuta con successo."
+      "already_configured": "Questo account Toniebox è già configurato."
     }
   },
   "exceptions": {
@@ -70,6 +79,15 @@
     },
     "offline_mode_read_only": {
       "message": "La modalità offline può essere modificata solo sulla Toniebox stessa, non tramite il cloud."
+    },
+    "file_not_readable": {
+      "message": "Impossibile leggere il file {file_path}: {error}"
+    },
+    "unsupported_media": {
+      "message": "L'ID multimediale {media_id} non è supportato da questo lettore."
+    },
+    "chapter_unknown": {
+      "message": "La Toniebox non ha ancora comunicato quale capitolo è in riproduzione."
     }
   },
   "services": {
@@ -246,18 +264,187 @@
           "description": "L'ID dell'invito."
         }
       }
+    },
+    "sleeptimer": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "L'entità media_player della Toniebox 2 di destinazione."
+        },
+        "minutes": {
+          "name": "Minuti",
+          "description": "Minuti prima che la box si addormenti. 0 annulla il timer in corso. La box salva la durata come valore a 16 bit in secondi, quindi il massimo è 1092 minuti."
+        },
+        "one_time_alarm": {
+          "name": "Sveglia singola",
+          "description": "Impostare la sveglia come sveglia singola. Suona una volta e va impostata di nuovo il giorno dopo."
+        },
+        "alarm": {
+          "name": "Sveglia",
+          "description": "Sveglia che suona al termine del timer: suono, volume e luce del mattino. Senza di essa la box riceve solo un semplice timer e non si riattiva mai da sola."
+        }
+      },
+      "name": "Timer di spegnimento",
+      "description": "Avviare un timer di spegnimento su una Toniebox 2. La box si addormenta da sola dopo i minuti indicati; 0 minuti annullano un timer in corso. Con una sveglia il timer riattiva anche la box al termine, come fa l'app ufficiale."
+    },
+    "set_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "L'entità media_player della Toniebox 2 di destinazione."
+        },
+        "schedule_id": {
+          "name": "ID programma",
+          "description": "L'ID del programma da modificare (dall'attributo \"schedules\" del sensore della prossima sveglia). Omettilo per crearne uno nuovo."
+        },
+        "name": {
+          "name": "Nome",
+          "description": "Il nome del programma."
+        },
+        "sleep_time": {
+          "name": "Ora della nanna",
+          "description": "Quando la box si addormenta."
+        },
+        "wakeup_time": {
+          "name": "Ora del risveglio",
+          "description": "Quando la box si risveglia."
+        },
+        "days": {
+          "name": "Giorni",
+          "description": "I giorni della settimana in cui vale il programma."
+        },
+        "enabled": {
+          "name": "Attivo",
+          "description": "Se il programma è attivo."
+        },
+        "alarm_enabled": {
+          "name": "Sveglia attiva",
+          "description": "Se il programma ha una sveglia all'ora del risveglio."
+        },
+        "alarm_morning_light": {
+          "name": "Luce del mattino",
+          "description": "Se l'anello si illumina con la sveglia."
+        },
+        "alarm_tone": {
+          "name": "Suono della sveglia",
+          "description": "Il suono della sveglia."
+        },
+        "alarm_volume": {
+          "name": "Volume della sveglia",
+          "description": "Il volume della sveglia in percentuale."
+        }
+      },
+      "name": "Imposta programma della nanna",
+      "description": "Creare un programma della nanna ricorrente su una Toniebox 2, o modificarne uno se è indicato un ID programma. La box non suona solo con un programma, la sveglia va comunque impostata con l'azione Timer di spegnimento."
+    },
+    "delete_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "L'entità media_player della Toniebox 2 di destinazione."
+        },
+        "schedule_id": {
+          "name": "ID programma",
+          "description": "L'ID del programma da eliminare (dall'attributo \"schedules\" del sensore della prossima sveglia)."
+        }
+      },
+      "name": "Elimina programma della nanna",
+      "description": "Eliminare un programma della nanna da una Toniebox 2."
     }
   },
   "entity": {
     "sensor": {
-      "next_alarm": {
-        "name": "Prossima sveglia"
-      },
       "current_tonie": {
         "name": "Figura attuale"
       },
       "current_tonie_id": {
         "name": "ID figura attuale"
+      },
+      "account": {
+        "name": "Account"
+      },
+      "tonies": {
+        "name": "Tonies Creativi"
+      },
+      "content_tonies": {
+        "name": "Tonies con contenuto"
+      },
+      "discs": {
+        "name": "Dischi con contenuto"
+      },
+      "tonieboxes": {
+        "name": "Tonieboxes"
+      },
+      "children": {
+        "name": "Bambini"
+      },
+      "members": {
+        "name": "Membri"
+      },
+      "notifications": {
+        "name": "Notifiche"
+      },
+      "pending_invitations": {
+        "name": "Inviti in sospeso"
+      },
+      "firmware": {
+        "name": "Firmware"
+      },
+      "last_seen": {
+        "name": "Ultimo contatto"
+      },
+      "online_status": {
+        "name": "Stato della connessione"
+      },
+      "generation": {
+        "name": "Generazione"
+      },
+      "features": {
+        "name": "Funzionalità"
+      },
+      "registered_at": {
+        "name": "Registrata il"
+      },
+      "timezone": {
+        "name": "Fuso orario"
+      },
+      "bedtime_color": {
+        "name": "Colore della nanna"
+      },
+      "chapter_count": {
+        "name": "Capitoli"
+      },
+      "total_duration": {
+        "name": "Durata totale"
+      },
+      "next_alarm": {
+        "name": "Prossima sveglia"
+      },
+      "settings_applied": {
+        "name": "Impostazioni applicate",
+        "state": {
+          "yes": "sì",
+          "no": "no"
+        }
+      },
+      "setup_wifi": {
+        "name": "Wi-Fi di configurazione (SSID)"
+      },
+      "transcoding": {
+        "name": "Transcodifica",
+        "state": {
+          "active": "attiva",
+          "inactive": "inattiva"
+        }
+      },
+      "free_minutes": {
+        "name": "Tempo disponibile"
+      },
+      "current_box": {
+        "name": "Box attuale"
+      },
+      "sales_id": {
+        "name": "ID serie"
       },
       "battery": {
         "name": "Batteria attuale"
@@ -282,22 +469,6 @@
       },
       "headphones_color": {
         "name": "Colore"
-      }
-    },
-    "image": {
-      "toniebox_image": {
-        "name": "Immagine"
-      }
-    },
-    "binary_sensor": {
-      "charging": {
-        "name": "In carica"
-      },
-      "headphones_connected": {
-        "name": "Collegato"
-      },
-      "sleeptimer_active": {
-        "name": "Timer di spegnimento attivo"
       }
     },
     "number": {
@@ -377,6 +548,69 @@
       },
       "shuffle_on_swap": {
         "name": "Mescola al cambio"
+      },
+      "lock_household": {
+        "name": "Blocca sul nucleo familiare"
+      },
+      "bedtime_schedule": {
+        "name": "Programma della nanna"
+      }
+    },
+    "button": {
+      "refresh_all": {
+        "name": "Aggiorna tutto"
+      },
+      "clear_chapters": {
+        "name": "Elimina tutti i capitoli"
+      },
+      "sort_by_title": {
+        "name": "Ordina per titolo"
+      },
+      "sort_by_filename": {
+        "name": "Ordina per nome file"
+      },
+      "sort_by_date": {
+        "name": "Ordina per data"
+      },
+      "sort_by_random": {
+        "name": "Mescola i capitoli"
+      },
+      "refresh": {
+        "name": "Aggiorna"
+      },
+      "factory_reset": {
+        "name": "Ripristino impostazioni di fabbrica"
+      },
+      "remove_tune": {
+        "name": "Rimuovi Tune"
+      }
+    },
+    "image": {
+      "toniebox_image": {
+        "name": "Immagine"
+      }
+    },
+    "binary_sensor": {
+      "online": {
+        "name": "Online"
+      },
+      "led_active": {
+        "name": "LED attivo"
+      },
+      "currently_active": {
+        "name": "Attualmente attivo"
+      },
+      "locked_household": {
+        "name": "Bloccato sul nucleo familiare"
+      },
+      "transcoding_active": {
+        "name": "Transcodifica attiva"
+      },
+      "headphones_connected": {
+        "name": "Collegato"
+      },
+      "sleeptimer_active": {
+        "name": "Timer di spegnimento attivo"
       }
     }
   },

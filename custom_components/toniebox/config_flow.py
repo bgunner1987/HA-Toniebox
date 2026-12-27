@@ -1,14 +1,12 @@
 """Config flow for Toniebox integration."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 import logging
-from typing import Any
+from typing import Any, override
 
-import voluptuous as vol
+import probatio
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
@@ -18,7 +16,12 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
-from .tonie_client import TonieCloudAPIError, TonieCloudAuthError, TonieCloudClient
+from .tonie_client import (
+    CLOUD_ERRORS,
+    TonieCloudAPIError,
+    TonieCloudAuthError,
+    TonieCloudClient,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,16 +29,18 @@ _PASSWORD_SELECTOR = TextSelector(
     TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="current-password")
 )
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_USERNAME): TextSelector(
+        probatio.Required(CONF_USERNAME): TextSelector(
             TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
         ),
-        vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR,
+        probatio.Required(probatio.Secret(CONF_PASSWORD)): _PASSWORD_SELECTOR,
     }
 )
 
-STEP_REAUTH_DATA_SCHEMA = vol.Schema({vol.Required(CONF_PASSWORD): _PASSWORD_SELECTOR})
+STEP_PASSWORD_DATA_SCHEMA = probatio.Schema(
+    {probatio.Required(probatio.Secret(CONF_PASSWORD)): _PASSWORD_SELECTOR}
+)
 
 
 async def validate_input(hass: HomeAssistant, username: str, password: str) -> str:
@@ -48,7 +53,9 @@ async def validate_input(hass: HomeAssistant, username: str, password: str) -> s
     await client.authenticate()
     try:
         me = await client.get_me()
-    except Exception:  # noqa: BLE001 - the name is cosmetic only
+    except CLOUD_ERRORS as err:
+        # The login worked and the name is cosmetic only.
+        _LOGGER.debug("Could not fetch the account name: %s", err)
         return username
     return me.get("email") or username
 
@@ -60,7 +67,7 @@ class TonieboxConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_validate(
         self, username: str, password: str
-    ) -> tuple[str | None, dict[str, str]]:
+    ) -> tuple[str, dict[str, str]]:
         """Validate credentials; return (display name, errors)."""
         errors: dict[str, str] = {}
         try:
@@ -72,8 +79,9 @@ class TonieboxConfigFlow(ConfigFlow, domain=DOMAIN):
         except Exception:
             _LOGGER.exception("Unexpected error while logging in to the Tonie Cloud")
             errors["base"] = "unknown"
-        return None, errors
+        return username, errors
 
+    @override
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -114,8 +122,30 @@ class TonieboxConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Ask for the new password of the configured account."""
-        entry = self._get_reauth_entry()
+        """Ask for the new password after a rejected login."""
+        return await self._async_step_password(
+            "reauth_confirm", self._get_reauth_entry(), user_input
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user change the password at any time."""
+        return await self._async_step_password(
+            "reconfigure", self._get_reconfigure_entry(), user_input
+        )
+
+    async def _async_step_password(
+        self,
+        step_id: str,
+        entry: ConfigEntry,
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Ask for the password of the configured account and store it.
+
+        The username is the unique id of the entry, so it cannot be changed:
+        another account is another entry.
+        """
         username = entry.data[CONF_USERNAME]
         errors: dict[str, str] = {}
 
@@ -127,8 +157,8 @@ class TonieboxConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
         return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=STEP_REAUTH_DATA_SCHEMA,
+            step_id=step_id,
+            data_schema=STEP_PASSWORD_DATA_SCHEMA,
             description_placeholders={"username": username},
             errors=errors,
         )

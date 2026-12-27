@@ -1,8 +1,8 @@
 """Media Player platform — one per Creative Tonie + one per Toniebox."""
-from __future__ import annotations
 
-import logging
-from typing import Any
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any, override
 
 from homeassistant.components.media_player import (
     BrowseMedia,
@@ -13,18 +13,23 @@ from homeassistant.components.media_player import (
     MediaType,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.translation import (
     async_get_cached_translations,
     async_get_translations,
 )
 
-from .coordinator import TonieboxConfigEntry
-from .entity import TonieboxEntity, cloud_action
-from .const import DOMAIN, ICI_VOLUME_MAX_LEVEL, is_tng_box
-from .device_info import creative_tonie_device_info, toniebox_device_info
-
-_LOGGER = logging.getLogger(__name__)
+from .const import DOMAIN, ICI_VOLUME_MAX_LEVEL, SORT_OPTIONS, is_tng_box
+from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .entity import (
+    BoxEntity,
+    CreativeTonieEntity,
+    async_add_item_entities,
+    cloud_action,
+)
+from .models import PlaybackState, Volume
+from .parsing import json_objects, known_tonie, led_is_on
 
 # Send one action at a time to the Tonie Cloud / ICI broker.
 PARALLEL_UPDATES = 1
@@ -39,107 +44,107 @@ _DEFAULT_STRINGS = {
 }
 
 
-def _translate(hass: HomeAssistant, key: str, **placeholders: Any) -> str:
+def _translate(hass: HomeAssistant, key: str, **placeholders: object) -> str:
     """Return a runtime string in the user's language (English if missing)."""
     cached = async_get_cached_translations(hass, hass.config.language, "common", DOMAIN)
     template = cached.get(f"component.{DOMAIN}.common.{key}") or _DEFAULT_STRINGS[key]
     return template.format(**placeholders)
 
 
+def _unsupported_media(media_id: str) -> ServiceValidationError:
+    """Return the error for a media ID the player doesn't know."""
+    return ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key="unsupported_media",
+        translation_placeholders={"media_id": media_id},
+    )
+
+
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,
+    entry: TonieboxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Set up the media players."""
     coordinator = entry.runtime_data
     # Load the "common" strings so entities can translate runtime text.
     await async_get_translations(hass, hass.config.language, "common", {DOMAIN})
-    entities: list = []
-
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for t_id in hh.get("creativetonies", {}):
-            entities.append(CreativeToniePlayer(coordinator, hh_id, t_id))
-        for tb_id in hh.get("tonieboxes", {}):
-            entities.append(TonieboxPlayer(coordinator, hh_id, tb_id))
-
-    # No update_before_add: the coordinator already holds fresh data from the
-    # first refresh, and update_before_add would make every entity trigger
-    # another full cloud poll that the platform setup has to wait for.
-    async_add_entities(entities)
+    async_add_item_entities(
+        entry,
+        async_add_entities,
+        {
+            "creativetonies": lambda hh_id, t_id: [
+                CreativeToniePlayer(coordinator, hh_id, t_id)
+            ],
+            "tonieboxes": lambda hh_id, tb_id: [
+                TonieboxPlayer(coordinator, hh_id, tb_id)
+            ],
+        },
+    )
 
 
 # ── Creative Tonie Player ─────────────────────────────────────────────────────
 
-class CreativeToniePlayer(TonieboxEntity, MediaPlayerEntity):
+
+class CreativeToniePlayer(CreativeTonieEntity, MediaPlayerEntity):
     """Media player representing a Creative Tonie (chapters, cover art)."""
 
-    _attr_has_entity_name = True
-    _attr_name = None                       # entity name = device name
+    _attr_name = None  # entity name = device name
     _attr_media_content_type = MediaType.MUSIC
+    _attr_media_image_remotely_accessible = True
     _attr_supported_features = (
-        MediaPlayerEntityFeature.BROWSE_MEDIA
-        | MediaPlayerEntityFeature.PLAY_MEDIA
+        MediaPlayerEntityFeature.BROWSE_MEDIA | MediaPlayerEntityFeature.PLAY_MEDIA
     )
 
-    def __init__(self, coordinator, hh_id: str, t_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._t_id = t_id
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, t_id: str
+    ) -> None:
+        """Initialize the player."""
+        super().__init__(coordinator, hh_id, t_id)
         self._attr_unique_id = f"ct_{t_id}_player"
 
     @property
-    def _tonie(self) -> dict:
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("creativetonies", {}).get(self._t_id, {})
-        )
-
-    @property
-    def device_info(self) -> dict:
-        return creative_tonie_device_info(self.coordinator, self._hh_id, self._t_id)
-
-    @property
+    @override
     def state(self) -> MediaPlayerState:
+        """Return whether the Tonie holds chapters."""
         if self._tonie.get("transcoding"):
             return MediaPlayerState.BUFFERING
-        return MediaPlayerState.ON if self._tonie.get("chapters") else MediaPlayerState.IDLE
+        if self._tonie.get("chapters"):
+            return MediaPlayerState.ON
+        return MediaPlayerState.IDLE
 
     @property
-    def media_title(self) -> str | None:
-        chapters = self._tonie.get("chapters", [])
+    def _total_minutes(self) -> float:
+        """Playing time of all chapters."""
+        return round(self._tonie.get("total_seconds", 0) / 60, 1)
+
+    @property
+    @override
+    def media_title(self) -> str:
+        """Return a summary of the chapters."""
+        chapters = self._tonie.get("chapters")
         if not chapters:
             return _translate(self.hass, "no_chapters")
-        mins = round(sum(c.get("seconds", 0) for c in chapters) / 60, 1)
         return _translate(
-            self.hass, "chapter_summary", count=len(chapters), minutes=mins
+            self.hass,
+            "chapter_summary",
+            count=len(chapters),
+            minutes=self._total_minutes,
         )
 
     @property
+    @override
     def media_image_url(self) -> str | None:
+        """Return the picture of the Tonie."""
         return self._tonie.get("image_url")
 
-    @property
-    def media_image_remotely_accessible(self) -> bool:
-        return True
-
+    @override
     async def async_browse_media(
-        self, media_content_type: str | None = None, media_content_id: str | None = None
+        self,
+        media_content_type: MediaType | str | None = None,
+        media_content_id: str | None = None,
     ) -> BrowseMedia:
-        """List the Tonie's chapters (read-only; a Creative Tonie can't play).
-
-        BROWSE_MEDIA was advertised without an implementation, so opening
-        "Browse media" for a Creative Tonie raised NotImplementedError.
-        """
-        children = [
-            BrowseMedia(
-                title=ch.get("title") or _translate(self.hass, "chapter_number", number=idx + 1),
-                media_class=MediaClass.TRACK,
-                media_content_type=MediaType.MUSIC,
-                media_content_id=f"chapter:{ch.get('id', idx)}",
-                can_play=False,
-                can_expand=False,
-            )
-            for idx, ch in enumerate(self._tonie.get("chapters", []))
-        ]
+        """List the Tonie's chapters (read-only; a Creative Tonie can't play)."""
         return BrowseMedia(
             title=self._tonie.get("name") or _translate(self.hass, "chapters"),
             media_class=MediaClass.DIRECTORY,
@@ -147,58 +152,74 @@ class CreativeToniePlayer(TonieboxEntity, MediaPlayerEntity):
             media_content_id="chapters",
             can_play=False,
             can_expand=True,
-            children=children,
+            children=[
+                BrowseMedia(
+                    title=chapter["title"]
+                    or _translate(self.hass, "chapter_number", number=index + 1),
+                    media_class=MediaClass.TRACK,
+                    media_content_type=MediaType.MUSIC,
+                    media_content_id=f"chapter:{chapter['id'] or index}",
+                    can_play=False,
+                    can_expand=False,
+                )
+                for index, chapter in enumerate(self._tonie.get("chapters", []))
+            ],
             children_media_class=MediaClass.TRACK,
             thumbnail=self._tonie.get("image_url"),
         )
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        t = self._tonie
+    @override
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Return the details."""
+        tonie = self._tonie
         return {
             "household_id": self._hh_id,
-            "tonie_id": self._t_id,
-            "chapter_count": t.get("chapter_count", 0),
-            "total_minutes": round(t.get("total_seconds", 0) / 60, 1),
-            "transcoding": t.get("transcoding", False),
-            "live": t.get("live", False),
-            "private": t.get("private", False),
+            "tonie_id": self._item_id,
+            "chapter_count": tonie.get("chapter_count", 0),
+            "total_minutes": self._total_minutes,
+            "transcoding": tonie.get("transcoding", False),
+            "live": tonie.get("live", False),
+            "private": tonie.get("private", False),
             "chapters": [
                 {
-                    "id": c.get("id", ""),
-                    "title": c.get("title", ""),
-                    "duration_seconds": c.get("seconds", 0),
-                    "transcoding": c.get("transcoding", False),
+                    "id": chapter["id"],
+                    "title": chapter["title"],
+                    "duration_seconds": chapter["seconds"],
+                    "transcoding": chapter["transcoding"],
                 }
-                for c in t.get("chapters", [])
+                for chapter in tonie.get("chapters", [])
             ],
         }
 
     @cloud_action
+    @override
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs: Any
     ) -> None:
+        """Sort ("sort:<mode>") or delete ("clear") the chapters."""
         client = self.coordinator.client
-        if media_id.startswith("sort:"):
-            await client.sort_chapters(self._hh_id, self._t_id, media_id.split(":", 1)[1])
-        elif media_id == "clear":
-            await client.clear_chapters(self._hh_id, self._t_id)
+        if media_id == "clear":
+            await client.clear_chapters(self._hh_id, self._item_id)
+        elif media_id.startswith("sort:") and media_id[5:] in SORT_OPTIONS:
+            await client.sort_chapters(self._hh_id, self._item_id, media_id[5:])
         else:
-            _LOGGER.warning("Unsupported media_id: %s", media_id)
+            raise _unsupported_media(media_id)
         await self.coordinator.async_request_refresh()
 
 
 # ── Toniebox Player ───────────────────────────────────────────────────────────
 
-class TonieboxPlayer(TonieboxEntity, MediaPlayerEntity):
+
+class TonieboxPlayer(BoxEntity, MediaPlayerEntity):
     """Media player representing a physical Toniebox.
 
     Shows the currently placed Tonie and live playback position when available.
     """
 
-    _attr_has_entity_name = True
     _attr_name = None
     _attr_media_content_type = MediaType.MUSIC
+    _attr_media_image_remotely_accessible = True
 
     # Live playback control (play/pause/skip/volume) works only over ICI, which
     # is exclusive to the Toniebox 2 (TNG). Classic boxes get no controls.
@@ -220,271 +241,237 @@ class TonieboxPlayer(TonieboxEntity, MediaPlayerEntity):
         | MediaPlayerEntityFeature.PLAY_MEDIA
     )
 
-    def __init__(self, coordinator, hh_id: str, tb_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, tb_id: str
+    ) -> None:
+        """Initialize the player."""
+        super().__init__(coordinator, hh_id, tb_id)
         self._attr_unique_id = f"tb_{tb_id}_player"
 
     @property
-    def _tb(self) -> dict:
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("tonieboxes", {}).get(self._tb_id, {})
-        )
-
-    @property
-    def _is_tng(self) -> bool:
-        return is_tng_box(self._tb)
-
-    @property
+    @override
     def supported_features(self) -> MediaPlayerEntityFeature:
-        # Only the TNG (Toniebox 2) can be controlled remotely; a classic
-        # Toniebox 1 has no ICI connection, so it stays a display-only player.
-        return self._TNG_FEATURES if self._is_tng else MediaPlayerEntityFeature(0)
+        """Only a Toniebox 2 can be controlled remotely."""
+        if is_tng_box(self._tb):
+            return self._TNG_FEATURES
+        return MediaPlayerEntityFeature(0)
 
     @property
-    def _mac(self) -> str:
-        return self._tb.get("mac_address") or ""
+    def _playback(self) -> PlaybackState:
+        """Live playback state pushed via ICI (position/chapter/paused)."""
+        return self._tb.get("playback_state", {})
 
     @property
-    def device_info(self) -> dict:
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
+    def _chapter(self) -> int | None:
+        """0-based index of the current chapter, None if it is not known."""
+        chapter = self._playback.get("chapter")
+        return chapter if isinstance(chapter, int) and chapter >= 0 else None
 
-    def _placed_tonie(self) -> dict:
-        """Return the tonie object currently placed on this box, or {}."""
-        return (self._tb.get("placement") or {}).get("tonie") or {}
-
-    def _resolve_tonie_name(self, tonie_id: str) -> str | None:
-        """Look up tonie name from known creative/content tonies by ID."""
-        known = self._known_tonie(tonie_id)
+    def _tonie_name(self) -> str | None:
+        """Return the name of the placed Tonie."""
+        tonie = self._placed_tonie
+        if name := tonie.get("name"):
+            return name
+        household = self._household
+        known = known_tonie(household, tonie.get("id")) if household else None
         return known.get("name") if known else None
 
-    def _known_tonie(self, tonie_id: str) -> dict | None:
-        """The full known record (with chapters) for a tonie ID, if any."""
-        hh = self.coordinator.data.get("households", {}).get(self._hh_id, {})
-        return (
-            hh.get("creativetonies", {}).get(tonie_id)
-            or hh.get("contenttonies", {}).get(tonie_id)
-            or hh.get("discs", {}).get(tonie_id)
-        )
+    def _chapter_titles(self) -> list[str]:
+        """Titles of the placed Tonie's chapters, "" for a chapter without one.
 
-    @property
-    def _playback_state(self) -> dict:
-        """Live playback state pushed via ICI (position/chapter/paused)."""
-        return self._tb.get("playback_state") or {}
-
-    def _chapters(self) -> list[dict]:
-        """Chapter list of the currently placed Tonie (each a dict with a title).
-
-        Prefers the box's playback_info, falls back to the known tonie record
-        (creative tonies carry their own chapter list).
+        Prefers the box's playback_info, falls back to the known Tonie
+        (Creative Tonies carry their own chapter list).
         """
-        info = self._tb.get("playback_info", {})
-        chapters = info.get("chapters")
-        if not chapters:
-            known = self._known_tonie(self._placed_tonie().get("id", ""))
+        chapters: object = self._tb.get("playback_info", {}).get("chapters")
+        if not chapters and (household := self._household):
+            known = known_tonie(household, self._placed_tonie.get("id"))
             chapters = known.get("chapters") if known else None
-        return [c for c in (chapters or []) if isinstance(c, dict)]
-
-    def _chapter_title(self) -> str | None:
-        """Resolve the title of the currently playing chapter.
-
-        The box's `chapter` field is a 0-based index into the chapter list
-        (setPosition N -> plays list[N]).
-        """
-        chapter = self._playback_state.get("chapter")
-        if not isinstance(chapter, int) or chapter < 0:
-            return None
-        chapters = self._chapters()
-        if 0 <= chapter < len(chapters):
-            ch = chapters[chapter]
-            return ch.get("title") or ch.get("tuneTitle")
-        return None
+        return [
+            chapter.get("title") or chapter.get("tuneTitle") or ""
+            for chapter in json_objects(chapters)
+        ]
 
     @property
+    @override
     def state(self) -> MediaPlayerState:
+        """Return the playback state."""
         # A box that is offline (e.g. put to sleep) reads as OFF.
         if self._tb.get("online_state") == "offline":
             return MediaPlayerState.OFF
-        if not self._placed_tonie():
-            return MediaPlayerState.ON if self._tb.get("last_seen") else MediaPlayerState.OFF
-        ps = self._playback_state
-        if ps.get("ended"):
+        if not self._placed_tonie:
+            if self._tb.get("last_seen"):
+                return MediaPlayerState.ON
+            return MediaPlayerState.OFF
+        if self._playback.get("ended"):
             return MediaPlayerState.IDLE
-        if ps.get("paused"):
+        if self._playback.get("paused"):
             return MediaPlayerState.PAUSED
         return MediaPlayerState.PLAYING
 
     @property
+    @override
     def media_title(self) -> str | None:
         """Main line: the current chapter (what's playing right now)."""
-        tonie = self._placed_tonie()
-        if not tonie:
+        if not self._placed_tonie:
             return _translate(self.hass, "no_tonie_placed")
-        chapter_title = self._chapter_title()
-        if chapter_title:
-            return chapter_title
-        chapter = self._playback_state.get("chapter")
-        if isinstance(chapter, int) and chapter >= 0:
-            # chapter is 0-based; show a human-friendly 1-based number.
-            return _translate(self.hass, "chapter_number", number=chapter + 1)
-        # No live chapter info yet — fall back to the tonie's own name.
-        tonie_id = tonie.get("id", "")
-        return tonie.get("name") or self._resolve_tonie_name(tonie_id) or tonie_id
+        if (chapter := self._chapter) is None:
+            # No live chapter info yet — fall back to the tonie's own name.
+            return self._tonie_name() or self._placed_tonie.get("id")
+        titles = self._chapter_titles()
+        if chapter < len(titles) and titles[chapter]:
+            return titles[chapter]
+        # chapter is 0-based; show a human-friendly 1-based number.
+        return _translate(self.hass, "chapter_number", number=chapter + 1)
 
     @property
+    @override
     def media_artist(self) -> str | None:
         """Secondary line: the Tonie figure name (e.g. 'Rubie')."""
-        tonie = self._placed_tonie()
-        if not tonie:
-            return None
-        tonie_id = tonie.get("id", "")
-        return tonie.get("name") or self._resolve_tonie_name(tonie_id) or None
+        return self._tonie_name()
 
     @property
+    @override
     def media_image_url(self) -> str | None:
-        tonie = self._placed_tonie()
-        return tonie.get("imageUrl") or tonie.get("image_url")
+        """Return the picture of the placed Tonie."""
+        return self._placed_tonie.get("imageUrl")
 
     @property
-    def media_image_remotely_accessible(self) -> bool:
-        return True
-
-    @property
+    @override
     def media_position(self) -> int | None:
         """Elapsed seconds within the current chapter (from ICI live state)."""
-        pos = self._playback_state.get("position")
-        return int(pos) if isinstance(pos, (int, float)) else None
+        position = self._playback.get("position")
+        return None if position is None else int(position)
 
     @property
+    @override
     def media_duration(self) -> int | None:
         """Duration of the current chapter in seconds (from ICI live state)."""
-        dur = self._playback_state.get("chapter_duration")
-        return int(dur) if isinstance(dur, (int, float)) else None
+        duration = self._playback.get("chapter_duration")
+        return None if duration is None else int(duration)
 
     @property
-    def media_position_updated_at(self):
+    @override
+    def media_position_updated_at(self) -> datetime | None:
         """When media_position was last measured — lets HA extrapolate the bar."""
-        return self._playback_state.get("updated_at")
+        return self._playback.get("updated_at")
 
     # ── Volume ────────────────────────────────────────────────────────────────
 
     @property
-    def _volume(self) -> dict:
-        return self._tb.get("volume") or {}
+    def _volume(self) -> Volume:
+        """Live playback volume pushed via ICI."""
+        return self._tb.get("volume", {})
 
     @property
+    @override
     def volume_level(self) -> float | None:
-        """Current playback volume as 0.0–1.0 (from the box's live hardware %)."""
-        pct = self._volume.get("hardware_percentage")
-        if isinstance(pct, (int, float)):
-            return max(0.0, min(1.0, pct / 100))
-        level = self._volume.get("level")
-        if isinstance(level, (int, float)):
+        """Current playback volume as 0.0 to 1.0 (from the box's live hardware %)."""
+        if (percentage := self._volume.get("hardware_percentage")) is not None:
+            return max(0.0, min(1.0, percentage / 100))
+        if (level := self._volume.get("level")) is not None:
             return max(0.0, min(1.0, level / ICI_VOLUME_MAX_LEVEL))
         return None
 
     # ── Controls (published to the ICI broker, mirroring the Tonies app) ───────
 
-    @cloud_action
+    @override
     async def async_media_play(self) -> None:
-        if self._is_tng:
-            self.coordinator.ici_playback_command(self._mac, "start")
+        """Resume playback."""
+        await self.coordinator.async_ici_playback(self._mac, "start")
 
-    @cloud_action
+    @override
     async def async_media_pause(self) -> None:
-        if self._is_tng:
-            self.coordinator.ici_playback_command(self._mac, "pause")
+        """Pause playback."""
+        await self.coordinator.async_ici_playback(self._mac, "pause")
 
-    @cloud_action
+    def _current_chapter(self) -> int:
+        """Return the 0-based chapter to skip from."""
+        if (chapter := self._chapter) is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="chapter_unknown"
+            )
+        return chapter
+
+    @override
     async def async_media_next_track(self) -> None:
-        if not self._is_tng:
-            return
-        chapter = self._playback_state.get("chapter")
-        if isinstance(chapter, int):
-            self.coordinator.ici_playback_command(
-                self._mac, "setPosition", chapter=chapter + 1, ms=0
-            )
+        """Skip to the next chapter."""
+        await self.coordinator.async_ici_playback(
+            self._mac, "setPosition", self._current_chapter() + 1
+        )
 
-    @cloud_action
+    @override
     async def async_media_previous_track(self) -> None:
-        if not self._is_tng:
-            return
-        chapter = self._playback_state.get("chapter")
-        # chapter is 0-based; chapter 0 is the first, so guard at >= 1.
-        if isinstance(chapter, int) and chapter >= 1:
-            self.coordinator.ici_playback_command(
-                self._mac, "setPosition", chapter=chapter - 1, ms=0
+        """Skip to the previous chapter; nothing happens in the first one."""
+        if chapter := self._current_chapter():
+            await self.coordinator.async_ici_playback(
+                self._mac, "setPosition", chapter - 1
             )
 
-    @cloud_action
+    @override
     async def async_set_volume_level(self, volume: float) -> None:
-        if not self._is_tng:
-            return
-        level = round(volume * ICI_VOLUME_MAX_LEVEL)
-        self.coordinator.ici_set_volume_level(self._mac, level)
+        """Set the volume to the closest level of the box."""
+        await self.coordinator.async_ici_set_volume_level(
+            self._mac, round(volume * ICI_VOLUME_MAX_LEVEL)
+        )
 
-    @cloud_action
+    @override
     async def async_volume_up(self) -> None:
-        if not self._is_tng:
-            return
-        current = self._volume.get("level")
-        base = current if isinstance(current, int) else 0
-        self.coordinator.ici_set_volume_level(self._mac, base + 1)
+        """Turn the volume up by one level."""
+        level = self._volume.get("level") or 0
+        await self.coordinator.async_ici_set_volume_level(self._mac, level + 1)
 
-    @cloud_action
+    @override
     async def async_volume_down(self) -> None:
-        if not self._is_tng:
-            return
-        current = self._volume.get("level")
-        base = current if isinstance(current, int) else 1
-        self.coordinator.ici_set_volume_level(self._mac, base - 1)
+        """Turn the volume down by one level."""
+        level = self._volume.get("level") or 0
+        await self.coordinator.async_ici_set_volume_level(self._mac, level - 1)
 
-    @cloud_action
+    @override
     async def async_turn_off(self) -> None:
         """Put the Toniebox to sleep (it goes offline)."""
-        if self._is_tng:
-            self.coordinator.ici_sleep_now(self._mac)
+        await self.coordinator.async_ici_sleep_now(self._mac)
 
-    @cloud_action
+    @override
     async def async_turn_on(self) -> None:
-        """Resume playback ('on'). The box can't be woken from sleep over the
-        cloud, so this only has an effect while it is awake; it exists mainly so
-        media_player.toggle is available (that service needs TURN_ON+TURN_OFF)."""
-        if self._is_tng:
-            self.coordinator.ici_playback_command(self._mac, "start")
+        """Resume playback.
+
+        The box can't be woken from sleep over the cloud, so this only has an
+        effect while it is awake; it exists mainly so media_player.toggle is
+        available (that service needs TURN_ON and TURN_OFF).
+        """
+        await self.coordinator.async_ici_playback(self._mac, "start")
 
     # ── Chapter browsing / jumping ─────────────────────────────────────────────
 
+    @override
     async def async_browse_media(
-        self, media_content_type: str | None = None, media_content_id: str | None = None
+        self,
+        media_content_type: MediaType | str | None = None,
+        media_content_id: str | None = None,
     ) -> BrowseMedia:
         """Expose the placed Tonie's chapters as a browsable list.
 
         The box addresses chapters 0-based, so the media_content_id carries the
         0-based index while the label shows a human-friendly 1-based number.
         """
-        current = self._playback_state.get("chapter")   # 0-based box index
         children = []
-        for idx, ch in enumerate(self._chapters()):     # idx = 0-based box index
-            title = ch.get("title") or ch.get("tuneTitle") or _translate(self.hass, "chapter_number", number=idx + 1)
-            # Mark the chapter that is playing right now.
-            label = f"▶ {title}" if idx == current else title
+        for index, chapter_title in enumerate(self._chapter_titles()):
+            title = chapter_title or _translate(
+                self.hass, "chapter_number", number=index + 1
+            )
             children.append(
                 BrowseMedia(
-                    title=label,
+                    # Mark the chapter that is playing right now.
+                    title=f"▶ {title}" if index == self._chapter else title,
                     media_class=MediaClass.TRACK,
                     media_content_type=MediaType.MUSIC,
-                    media_content_id=f"chapter:{idx}",
+                    media_content_id=f"chapter:{index}",
                     can_play=True,
                     can_expand=False,
                 )
             )
-        tonie = self._placed_tonie()
         return BrowseMedia(
-            title=tonie.get("name") or _translate(self.hass, "chapters"),
+            title=self._placed_tonie.get("name") or _translate(self.hass, "chapters"),
             media_class=MediaClass.DIRECTORY,
             media_content_type="chapters",
             media_content_id="chapters",
@@ -494,44 +481,38 @@ class TonieboxPlayer(TonieboxEntity, MediaPlayerEntity):
             children_media_class=MediaClass.TRACK,
         )
 
-    @cloud_action
+    @override
     async def async_play_media(
-        self, media_type: str, media_id: str, **kwargs: Any
+        self, media_type: MediaType | str, media_id: str, **kwargs: Any
     ) -> None:
         """Jump to a chapter selected from the browse list (media_id 'chapter:N').
 
         N is the box's 0-based chapter index (see async_browse_media).
         """
-        if not self._is_tng or not media_id.startswith("chapter:"):
-            return
-        try:
-            chapter = int(media_id.split(":", 1)[1])
-        except ValueError:
-            return
-        if chapter >= 0:
-            self.coordinator.ici_playback_command(
-                self._mac, "setPosition", chapter=chapter, ms=0
-            )
+        kind, _, index = media_id.partition(":")
+        if kind != "chapter" or not index.isdecimal():
+            raise _unsupported_media(media_id)
+        await self.coordinator.async_ici_playback(self._mac, "setPosition", int(index))
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        tb = self._tb
-        info = tb.get("playback_info", {})
-        ps = tb.get("playback_state") or {}
-        attrs: dict[str, Any] = {
+    @override
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Return the details."""
+        box = self._tb
+        chapter = self._chapter
+        attributes: dict[str, Any] = {
             "household_id": self._hh_id,
-            "toniebox_id": self._tb_id,
-            "led": tb.get("led", True),
-            "skip_mute_detection": tb.get("skip_mute_detection", False),
-            "last_seen": tb.get("last_seen"),
-            "firmware": tb.get("firmware", {}),
-            "placement": tb.get("placement") or {},
+            "toniebox_id": self._item_id,
+            "led": led_is_on(box),
+            # The API has no such setting; kept for existing templates.
+            "skip_mute_detection": False,
+            "last_seen": box.get("last_seen"),
+            "firmware": box.get("firmware", {}),
+            "placement": box.get("placement", {}),
             # 1-based for humans; the box reports a 0-based chapter internally.
-            "current_chapter": (
-                ps["chapter"] + 1 if isinstance(ps.get("chapter"), int) else None
-            ),
-            "paused": ps.get("paused"),
+            "current_chapter": None if chapter is None else chapter + 1,
+            "paused": self._playback.get("paused"),
         }
-        if info:
-            attrs["playback_info"] = info
-        return attrs
+        if playback_info := box.get("playback_info"):
+            attributes["playback_info"] = playback_info
+        return attributes

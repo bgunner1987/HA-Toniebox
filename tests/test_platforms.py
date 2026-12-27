@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
-import httpx
+import httpx2
 import pytest
 
 from homeassistant.components.media_player import (
@@ -21,9 +22,9 @@ from homeassistant.helpers.entity_platform import async_get_platforms
 
 from custom_components.toniebox.const import DOMAIN
 
-from .conftest import CONTENT_ID, CT_ID, DISC_ID, HH_ID, MAC_TNG, TB_CLASSIC, TB_TNG
+from .conftest import CONTENT_ID, CT_ID, DISC_ID, HH_ID, MAC_TNG, TB_CLASSIC, TB_TNG, TONIEBOXES
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 MAC = MAC_TNG.upper()
 
@@ -197,8 +198,12 @@ async def test_creative_tonie_player(
         await _call(hass, "media_player", "play_media", entity_id,
                     **{ATTR_MEDIA_CONTENT_ID: media_id, ATTR_MEDIA_CONTENT_TYPE: "music"})
         getattr(mock_client, method).assert_awaited_once_with(*args)
-    await _call(hass, "media_player", "play_media", entity_id,
-                **{ATTR_MEDIA_CONTENT_ID: "bogus", ATTR_MEDIA_CONTENT_TYPE: "music"})
+    for bad in ("bogus", "sort:size"):
+        with pytest.raises(ServiceValidationError) as err:
+            await _call(hass, "media_player", "play_media", entity_id,
+                        **{ATTR_MEDIA_CONTENT_ID: bad, ATTR_MEDIA_CONTENT_TYPE: "music"})
+        assert err.value.translation_key == "unsupported_media"
+    assert mock_client.sort_chapters.await_count == 1
     browse = await _entity(hass, entity_id).async_browse_media()
     assert [c.title for c in browse.children] == ["Lied 1", "Lied 2"]
 
@@ -238,9 +243,11 @@ async def test_toniebox_player_controls(
                 **{ATTR_MEDIA_CONTENT_ID: "chapter:1", ATTR_MEDIA_CONTENT_TYPE: "music"})
     assert sent() == ("playback", {"action": "setPosition", "chapter": 1, "ms": 0})
     calls = mock_ici.publish_command.call_count
-    for bad in ("chapter:x", "other"):
-        await _call(hass, "media_player", "play_media", entity_id,
-                    **{ATTR_MEDIA_CONTENT_ID: bad, ATTR_MEDIA_CONTENT_TYPE: "music"})
+    for bad in ("chapter:x", "chapter:-1", "other"):
+        with pytest.raises(ServiceValidationError) as err:
+            await _call(hass, "media_player", "play_media", entity_id,
+                        **{ATTR_MEDIA_CONTENT_ID: bad, ATTR_MEDIA_CONTENT_TYPE: "music"})
+        assert err.value.translation_key == "unsupported_media"
     assert mock_ici.publish_command.call_count == calls
     await _call(hass, "media_player", "turn_on", entity_id)
     await _call(hass, "media_player", "turn_off", entity_id)
@@ -257,10 +264,15 @@ async def test_toniebox_player_controls(
 
 
 async def test_toniebox_player_states(
-    hass: HomeAssistant, init_integration: MockConfigEntry
+    hass: HomeAssistant, init_integration: MockConfigEntry, mock_client: MagicMock
 ) -> None:
     """Player state follows placement, playback and the online state."""
     entity_id = "media_player.kinderzimmer"
+    # A new Tonie triggers a poll, and the cloud knows nothing about this one.
+    boxes = copy.deepcopy(TONIEBOXES)
+    boxes[0]["placement"] = None
+    mock_client.get_tonieboxes.side_effect = lambda hh: copy.deepcopy(boxes)
+    mock_client.get_playback_info.return_value = {}
     coordinator = init_integration.runtime_data
     push = coordinator._on_ici_message
     push(MAC, "playback/state", {"tonie": CT_ID, "ended": True})
@@ -281,13 +293,13 @@ async def test_toniebox_image(hass: HomeAssistant, init_integration: MockConfigE
     """The image tries the preview, the CDN fallback and the API image in turn."""
     entity = _entity(hass, "image.kinderzimmer_image")
     assert hass.states.get("image.kinderzimmer_image").attributes["color_name"] == "Himmelblau"
-    request = httpx.Request("GET", "https://img.example")
+    request = httpx2.Request("GET", "https://img.example")
     responses = {
-        "https://img.example/preview-blue.png": httpx.Response(404, request=request),
-        "https://cdn.tonies.de/upload/tb2_preview_blue.png": httpx.Response(
+        "https://img.example/preview-blue.png": httpx2.Response(404, request=request),
+        "https://cdn.tonies.de/upload/tb2_preview_blue.png": httpx2.Response(
             200, headers={"content-type": "text/html"}, content=b"<html>", request=request
         ),
-        "https://img.example/tb1.png": httpx.Response(
+        "https://img.example/tb1.png": httpx2.Response(
             200, headers={"content-type": "image/png; charset=binary"}, content=b"PNG", request=request
         ),
     }
@@ -298,7 +310,7 @@ async def test_toniebox_image(hass: HomeAssistant, init_integration: MockConfigE
     assert entity._client.get.await_count == 3
 
     other = _entity(hass, "image.wohnzimmer_image")
-    other._client = MagicMock(get=AsyncMock(side_effect=httpx.ConnectError("offline")))
+    other._client = MagicMock(get=AsyncMock(side_effect=httpx2.ConnectError("offline")))
     assert await other.async_image() is None
     assert hass.states.get("image.wohnzimmer_image").attributes.get("color_name") is None
 

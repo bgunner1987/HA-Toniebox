@@ -22,6 +22,16 @@
         "data_description": {
           "password": "The current password of your Tonies account."
         }
+      },
+      "reconfigure": {
+        "title": "Change the password",
+        "description": "Enter the current password of the Tonies account {username}. To use another account, add it as a new entry.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "The current password of your Tonies account."
+        }
       }
     },
     "error": {
@@ -30,8 +40,7 @@
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This Toniebox account is already configured.",
-      "reauth_successful": "Re-authentication was successful."
+      "already_configured": "This Toniebox account is already configured."
     }
   },
   "exceptions": {
@@ -70,6 +79,15 @@
     },
     "offline_mode_read_only": {
       "message": "The offline mode can only be changed on the Toniebox itself, not through the Tonie Cloud."
+    },
+    "file_not_readable": {
+      "message": "The file {file_path} cannot be read: {error}"
+    },
+    "unsupported_media": {
+      "message": "The media ID {media_id} is not supported by this player."
+    },
+    "chapter_unknown": {
+      "message": "The Toniebox has not reported yet which chapter is playing."
     }
   },
   "services": {
@@ -246,6 +264,92 @@
           "description": "The ID of the invitation."
         }
       }
+    },
+    "sleeptimer": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "The media_player entity of the target Toniebox 2."
+        },
+        "minutes": {
+          "name": "Minutes",
+          "description": "Minutes until the box sleeps. 0 cancels the running timer. The box stores the duration as a 16-bit value in seconds, so 1092 minutes is the maximum."
+        },
+        "one_time_alarm": {
+          "name": "One-Time Alarm",
+          "description": "Arm the alarm as a one-time alarm. It fires once and has to be armed again the next day."
+        },
+        "alarm": {
+          "name": "Alarm",
+          "description": "Alarm that fires when the timer ends: tone, volume and morning light. Without it the box only gets a plain timer and never wakes up on its own."
+        }
+      },
+      "name": "Sleep Timer",
+      "description": "Start a sleep timer on a Toniebox 2. The box falls asleep on its own after the given number of minutes; 0 minutes cancel a running timer. With an alarm the timer also wakes the box when it ends, like the official app does."
+    },
+    "set_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "The media_player entity of the target Toniebox 2."
+        },
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "The ID of the schedule to update (from the 'schedules' attribute of the Next Alarm sensor). Leave it out to create a new one."
+        },
+        "name": {
+          "name": "Name",
+          "description": "The name of the schedule."
+        },
+        "sleep_time": {
+          "name": "Sleep Time",
+          "description": "When the box goes to sleep."
+        },
+        "wakeup_time": {
+          "name": "Wake-up Time",
+          "description": "When the box wakes up."
+        },
+        "days": {
+          "name": "Days",
+          "description": "The days of the week the schedule applies to."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether the schedule is active."
+        },
+        "alarm_enabled": {
+          "name": "Alarm Enabled",
+          "description": "Whether the schedule has an alarm at the wake-up time."
+        },
+        "alarm_morning_light": {
+          "name": "Morning Light",
+          "description": "Whether the ring lights up with the alarm."
+        },
+        "alarm_tone": {
+          "name": "Alarm Tone",
+          "description": "The sound of the alarm."
+        },
+        "alarm_volume": {
+          "name": "Alarm Volume",
+          "description": "The volume of the alarm in percent."
+        }
+      },
+      "name": "Set Bedtime Schedule",
+      "description": "Create a recurring bedtime schedule on a Toniebox 2, or update one when a schedule ID is given. The box does not ring from a schedule alone, the alarm still has to be armed with the Sleep Timer action."
+    },
+    "delete_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "The media_player entity of the target Toniebox 2."
+        },
+        "schedule_id": {
+          "name": "Schedule ID",
+          "description": "The ID of the schedule to delete (from the 'schedules' attribute of the Next Alarm sensor)."
+        }
+      },
+      "name": "Delete Bedtime Schedule",
+      "description": "Delete a bedtime schedule from a Toniebox 2."
     }
   },
   "entity": {
@@ -317,13 +421,21 @@
         "name": "Next Alarm"
       },
       "settings_applied": {
-        "name": "Settings Applied"
+        "name": "Settings Applied",
+        "state": {
+          "yes": "yes",
+          "no": "no"
+        }
       },
       "setup_wifi": {
         "name": "Setup Wi-Fi (SSID)"
       },
       "transcoding": {
-        "name": "Transcoding"
+        "name": "Transcoding",
+        "state": {
+          "active": "active",
+          "inactive": "inactive"
+        }
       },
       "free_minutes": {
         "name": "Free Time"
@@ -439,6 +551,9 @@
       },
       "lock_household": {
         "name": "Lock to Household"
+      },
+      "bedtime_schedule": {
+        "name": "Bedtime Schedule"
       }
     },
     "button": {
@@ -490,9 +605,6 @@
       },
       "transcoding_active": {
         "name": "Transcoding Active"
-      },
-      "charging": {
-        "name": "Charging"
       },
       "headphones_connected": {
         "name": "Connected"

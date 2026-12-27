@@ -22,6 +22,16 @@
         "data_description": {
           "password": "Das aktuelle Passwort deines Tonies-Kontos."
         }
+      },
+      "reconfigure": {
+        "title": "Passwort ändern",
+        "description": "Gib das aktuelle Passwort des Tonies-Kontos {username} ein. Um ein anderes Konto zu verwenden, füge es als neuen Eintrag hinzu.",
+        "data": {
+          "password": "Passwort"
+        },
+        "data_description": {
+          "password": "Das aktuelle Passwort deines Tonies-Kontos."
+        }
       }
     },
     "error": {
@@ -30,8 +40,7 @@
       "unknown": "Ein unbekannter Fehler ist aufgetreten."
     },
     "abort": {
-      "already_configured": "Dieses Toniebox-Konto ist bereits eingerichtet.",
-      "reauth_successful": "Die erneute Anmeldung war erfolgreich."
+      "already_configured": "Dieses Toniebox-Konto ist bereits eingerichtet."
     }
   },
   "exceptions": {
@@ -70,6 +79,15 @@
     },
     "offline_mode_read_only": {
       "message": "Der Offline-Modus lässt sich nur an der Toniebox selbst ändern, nicht über die Tonie Cloud."
+    },
+    "file_not_readable": {
+      "message": "Die Datei {file_path} kann nicht gelesen werden: {error}"
+    },
+    "unsupported_media": {
+      "message": "Die Medien-ID {media_id} wird von diesem Player nicht unterstützt."
+    },
+    "chapter_unknown": {
+      "message": "Die Toniebox hat noch nicht gemeldet, welches Kapitel läuft."
     }
   },
   "services": {
@@ -246,6 +264,92 @@
           "description": "Die ID der Einladung."
         }
       }
+    },
+    "sleeptimer": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "Die media_player-Entität der Ziel-Toniebox 2."
+        },
+        "minutes": {
+          "name": "Minuten",
+          "description": "Minuten, bis die Box schläft. 0 bricht den laufenden Timer ab. Die Box speichert die Dauer als 16-Bit-Wert in Sekunden, daher sind 1092 Minuten das Maximum."
+        },
+        "one_time_alarm": {
+          "name": "Einmaliger Alarm",
+          "description": "Den Alarm als einmaligen Alarm stellen. Er klingelt einmal und muss am nächsten Tag neu gestellt werden."
+        },
+        "alarm": {
+          "name": "Alarm",
+          "description": "Alarm, der am Ende des Timers klingelt: Ton, Lautstärke und Morgenlicht. Ohne ihn bekommt die Box nur einen einfachen Timer und wacht nie von selbst auf."
+        }
+      },
+      "name": "Sleep-Timer",
+      "description": "Einen Sleep-Timer auf einer Toniebox 2 starten. Die Box schläft nach der angegebenen Zahl von Minuten von selbst ein; 0 Minuten brechen einen laufenden Timer ab. Mit einem Alarm weckt der Timer die Box am Ende auch wieder, so wie es die offizielle App macht."
+    },
+    "set_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "Die media_player-Entität der Ziel-Toniebox 2."
+        },
+        "schedule_id": {
+          "name": "Zeitplan-ID",
+          "description": "Die ID des Zeitplans, der geändert werden soll (aus dem Attribut „schedules“ des Sensors „Nächster Wecker“). Weglassen, um einen neuen anzulegen."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Der Name des Zeitplans."
+        },
+        "sleep_time": {
+          "name": "Schlafenszeit",
+          "description": "Wann die Box schlafen geht."
+        },
+        "wakeup_time": {
+          "name": "Aufwachzeit",
+          "description": "Wann die Box aufwacht."
+        },
+        "days": {
+          "name": "Tage",
+          "description": "Die Wochentage, an denen der Zeitplan gilt."
+        },
+        "enabled": {
+          "name": "Aktiviert",
+          "description": "Ob der Zeitplan aktiv ist."
+        },
+        "alarm_enabled": {
+          "name": "Alarm aktiviert",
+          "description": "Ob der Zeitplan einen Alarm zur Aufwachzeit hat."
+        },
+        "alarm_morning_light": {
+          "name": "Morgenlicht",
+          "description": "Ob der Lichtring beim Alarm leuchtet."
+        },
+        "alarm_tone": {
+          "name": "Alarmton",
+          "description": "Der Klang des Alarms."
+        },
+        "alarm_volume": {
+          "name": "Alarmlautstärke",
+          "description": "Die Lautstärke des Alarms in Prozent."
+        }
+      },
+      "name": "Schlafenszeitplan festlegen",
+      "description": "Einen wiederkehrenden Schlafenszeitplan auf einer Toniebox 2 anlegen oder, wenn eine Zeitplan-ID angegeben ist, ändern. Die Box klingelt nicht allein durch einen Zeitplan, der Alarm muss noch mit der Aktion Sleep-Timer gestellt werden."
+    },
+    "delete_bedtime_schedule": {
+      "fields": {
+        "entity_id": {
+          "name": "Toniebox",
+          "description": "Die media_player-Entität der Ziel-Toniebox 2."
+        },
+        "schedule_id": {
+          "name": "Zeitplan-ID",
+          "description": "Die ID des Zeitplans, der gelöscht werden soll (aus dem Attribut „schedules“ des Sensors „Nächster Wecker“)."
+        }
+      },
+      "name": "Schlafenszeitplan löschen",
+      "description": "Einen Schlafenszeitplan von einer Toniebox 2 löschen."
     }
   },
   "entity": {
@@ -317,13 +421,21 @@
         "name": "Nächster Wecker"
       },
       "settings_applied": {
-        "name": "Einstellungen übertragen"
+        "name": "Einstellungen übertragen",
+        "state": {
+          "yes": "ja",
+          "no": "nein"
+        }
       },
       "setup_wifi": {
         "name": "Setup-WLAN (SSID)"
       },
       "transcoding": {
-        "name": "Transkodierung"
+        "name": "Transkodierung",
+        "state": {
+          "active": "aktiv",
+          "inactive": "inaktiv"
+        }
       },
       "free_minutes": {
         "name": "Freie Zeit"
@@ -439,6 +551,9 @@
       },
       "lock_household": {
         "name": "Im Haushalt sperren"
+      },
+      "bedtime_schedule": {
+        "name": "Schlafenszeitplan"
       }
     },
     "button": {
@@ -490,9 +605,6 @@
       },
       "transcoding_active": {
         "name": "Transkodierung aktiv"
-      },
-      "charging": {
-        "name": "Wird geladen"
       },
       "headphones_connected": {
         "name": "Verbunden"

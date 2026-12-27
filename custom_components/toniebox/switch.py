@@ -1,426 +1,491 @@
 """Switch platform — Toniebox settings switches + Tonie property switches."""
-from __future__ import annotations
 
-import logging
-from homeassistant.core import callback
-from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import HomeAssistant
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, override
+
+from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import TonieboxConfigEntry
-from .entity import TonieboxEntity, cloud_action
 from .const import DOMAIN, is_tng_box
-from .content_tonie import ContentTonieLockSwitch, DiscLockSwitch
-from .device_info import toniebox_device_info, creative_tonie_device_info, forget_removed_ids
-
-_LOGGER = logging.getLogger(__name__)
+from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .device_info import device_exists
+from .entity import (
+    BoxEntity,
+    ContentTonieEntity,
+    CreativeTonieEntity,
+    DiscEntity,
+    OptimisticEntity,
+    async_add_item_entities,
+)
+from .models import CreativeTonie, JsonObject, Toniebox
 
 # Send one action at a time to the Tonie Cloud / ICI broker.
 PARALLEL_UPDATES = 1
 
 
+@dataclass(frozen=True, kw_only=True)
+class BoxSwitchDescription(SwitchEntityDescription):
+    """A switch of a Toniebox; the key is the last part of the unique id."""
+
+    # Name of the setting in the PATCH request
+    api_key: str
+    value_fn: Callable[[Toniebox], bool | None]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreativeTonieSwitchDescription(SwitchEntityDescription):
+    """A switch of a Creative Tonie; the key is its name in the PATCH request."""
+
+    value_fn: Callable[[CreativeTonie], bool | None]
+
+
+BOX_SWITCHES: tuple[BoxSwitchDescription, ...] = (
+    BoxSwitchDescription(
+        # Whether tapping the box skips chapters
+        key="skipping",
+        translation_key="skipping",
+        entity_category=EntityCategory.CONFIG,
+        api_key="skippingEnabled",
+        value_fn=lambda box: box.get("skipping_enabled"),
+    ),
+    BoxSwitchDescription(
+        # Whether tilting the box fast-forwards / rewinds
+        key="scrubbing",
+        translation_key="scrubbing",
+        entity_category=EntityCategory.CONFIG,
+        api_key="scrubbingEnabled",
+        value_fn=lambda box: box.get("scrubbing_enabled"),
+    ),
+)
+
+# Tilting & tapping enabled: older boxes without tngSettings only
+ACCELEROMETER_SWITCH = BoxSwitchDescription(
+    key="accelerometer",
+    translation_key="accelerometer",
+    entity_category=EntityCategory.CONFIG,
+    api_key="accelerometerEnabled",
+    value_fn=lambda box: box.get("accelerometer_enabled"),
+)
+
+CREATIVE_TONIE_SWITCHES: tuple[CreativeTonieSwitchDescription, ...] = (
+    CreativeTonieSwitchDescription(
+        key="private",
+        translation_key="private",
+        entity_category=EntityCategory.CONFIG,
+        value_fn=lambda tonie: tonie.get("private"),
+    ),
+    CreativeTonieSwitchDescription(
+        key="live",
+        translation_key="live",
+        entity_category=EntityCategory.CONFIG,
+        value_fn=lambda tonie: tonie.get("live"),
+    ),
+)
+
+
 async def async_setup_entry(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+    hass: HomeAssistant,
+    entry: TonieboxConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Set up the switches."""
     coordinator = entry.runtime_data
-    entities: list = []
 
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for tb_id, tb in hh.get("tonieboxes", {}).items():
-            is_tng = is_tng_box(tb)
+    def box_entities(hh_id: str, tb_id: str) -> list[Entity]:
+        box = coordinator.data["households"][hh_id]["tonieboxes"][tb_id]
+        entities: list[Entity] = [
+            TonieboxSwitch(coordinator, hh_id, tb_id, description)
+            for description in BOX_SWITCHES
+        ]
+        entities.append(TonieboxOfflineModeSwitch(coordinator, hh_id, tb_id))
+        if not is_tng_box(box):
+            entities.append(
+                TonieboxSwitch(coordinator, hh_id, tb_id, ACCELEROMETER_SWITCH)
+            )
+        return entities
 
-            # Always available
-            entities += [
-                TonieboxSkippingSwitch(coordinator, hh_id, tb_id),
-                TonieboxScrubbingSwitch(coordinator, hh_id, tb_id),
-                TonieboxOfflineModeSwitch(coordinator, hh_id, tb_id),
-            ]
-            # Older boxes only (no tngSettings feature)
-            if not is_tng:
-                entities.append(TonieboxAccelerometerSwitch(coordinator, hh_id, tb_id))
-            for schedule in tb.get("bedtime_schedules", []):
-                if schedule.get("id"):
-                    entities.append(BedtimeScheduleSwitch(coordinator, hh_id, tb_id, schedule))
+    def creative_tonie_entities(hh_id: str, t_id: str) -> list[Entity]:
+        return [
+            *(
+                CreativeTonieSwitch(coordinator, hh_id, t_id, description)
+                for description in CREATIVE_TONIE_SWITCHES
+            ),
+            TonieShuffleOnSwapSwitch(coordinator, hh_id, t_id),
+        ]
 
-        for t_id in hh.get("creativetonies", {}):
-            entities += [
-                ToniePrivateSwitch(coordinator, hh_id, t_id),
-                TonieLiveSwitch(coordinator, hh_id, t_id),
-                TonieShuffleOnSwapSwitch(coordinator, hh_id, t_id),
-            ]
+    async_add_item_entities(
+        entry,
+        async_add_entities,
+        {
+            "tonieboxes": box_entities,
+            "creativetonies": creative_tonie_entities,
+            "contenttonies": lambda hh_id, ct_id: [
+                ContentTonieLockSwitch(coordinator, hh_id, ct_id)
+            ],
+            "discs": lambda hh_id, disc_id: [
+                DiscLockSwitch(coordinator, hh_id, disc_id)
+            ],
+        },
+    )
+    _add_schedule_switches(entry, async_add_entities)
 
-    # ── Content Tonie switches ────────────────────────────────────────────────
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            entities.append(ContentTonieLockSwitch(coordinator, hh_id, ct_id))
-        for disc_id in hh.get("discs", {}):
-            entities.append(DiscLockSwitch(coordinator, hh_id, disc_id))
 
-    async_add_entities(entities)
-
-    # ── Dynamic registration for Content Tonies and Discs ────────────────────
-    known_ct_ids: set[tuple[str, str]] = set()
-    known_disc_ids: set[tuple[str, str]] = set()
-    for hh_id, hh in coordinator.data.get("households", {}).items():
-        for ct_id in hh.get("contenttonies", {}):
-            known_ct_ids.add((hh_id, ct_id))
-        for disc_id in hh.get("discs", {}):
-            known_disc_ids.add((hh_id, disc_id))
-    known_schedules = {
-        (tb_id, s["id"])
-        for hh in coordinator.data.get("households", {}).values()
-        for tb_id, tb in hh.get("tonieboxes", {}).items()
-        for s in tb.get("bedtime_schedules", [])
-        if s.get("id")
-    }
+def _add_schedule_switches(
+    entry: TonieboxConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
+) -> None:
+    """Add a switch per bedtime schedule, now and for every later one."""
+    coordinator = entry.runtime_data
+    known: set[tuple[str, str]] = set()  # (tb_id, schedule_id)
 
     @callback
-    def _async_add_new_switch_entities() -> None:
-        forget_removed_ids(coordinator, known_ct_ids, "contenttonies", "content_")
-        forget_removed_ids(coordinator, known_disc_ids, "discs", "disc_")
-        new_entities: list = []
-        for hh_id, hh in coordinator.data.get("households", {}).items():
-            for ct_id in hh.get("contenttonies", {}):
-                if (hh_id, ct_id) not in known_ct_ids:
-                    known_ct_ids.add((hh_id, ct_id))
-                    new_entities.append(ContentTonieLockSwitch(coordinator, hh_id, ct_id))
-            for disc_id in hh.get("discs", {}):
-                if (hh_id, disc_id) not in known_disc_ids:
-                    known_disc_ids.add((hh_id, disc_id))
-                    new_entities.append(DiscLockSwitch(coordinator, hh_id, disc_id))
-            for tb_id, tb in hh.get("tonieboxes", {}).items():
-                for schedule in tb.get("bedtime_schedules", []):
-                    if schedule.get("id") and (tb_id, schedule["id"]) not in known_schedules:
-                        known_schedules.add((tb_id, schedule["id"]))
-                        new_entities.append(BedtimeScheduleSwitch(coordinator, hh_id, tb_id, schedule))
-        if new_entities:
-            async_add_entities(new_entities)
-
-    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_switch_entities))
-
-
-# ── Base helpers ──────────────────────────────────────────────────────────────
-
-class _TbSwitch(TonieboxEntity, SwitchEntity):
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator, hh_id: str, tb_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._tb_id = tb_id
-        self._optimistic_state: bool | None = None
-
-    @property
-    def _tb(self) -> dict:
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("tonieboxes", {}).get(self._tb_id, {})
+    def _async_add_new() -> None:
+        # A box that was removed and comes back needs its switches again.
+        known.difference_update(
+            [key for key in known if not device_exists(coordinator, f"tb_{key[0]}")]
         )
+        entities: list[Entity] = []
+        for hh_id, household in coordinator.data["households"].items():
+            for tb_id, box in household["tonieboxes"].items():
+                for schedule in box["bedtime_schedules"]:
+                    key = (tb_id, schedule.get("id", ""))
+                    if key[1] and key not in known:
+                        known.add(key)
+                        entities.append(
+                            BedtimeScheduleSwitch(coordinator, hh_id, tb_id, schedule)
+                        )
+        if entities:
+            async_add_entities(entities)
 
-    @property
-    def device_info(self) -> dict:
-        return toniebox_device_info(self.coordinator, self._hh_id, self._tb_id)
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self._optimistic_state = None
-        super()._handle_coordinator_update()
-
-    async def _patch(self, payload: dict) -> None:
-        try:
-            await self.coordinator.client.patch_toniebox(self._hh_id, self._tb_id, payload)
-        except Exception:
-            # Don't keep showing a state the cloud never accepted.
-            self._optimistic_toggle(None)
-            raise
-        await self.coordinator.async_request_refresh()
-
-    def _optimistic_toggle(self, new_state: bool | None) -> None:
-        self._optimistic_state = new_state
-        self.async_write_ha_state()
+    _async_add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new))
 
 
 # ── Toniebox switches ─────────────────────────────────────────────────────────
 
-class TonieboxSkippingSwitch(_TbSwitch):
-    """Whether tapping the box skips chapters."""
-    _attr_icon = "mdi:skip-next"
 
-    def __init__(self, coordinator, hh_id, tb_id):
+class TonieboxSwitch(BoxEntity, OptimisticEntity[bool], SwitchEntity):
+    """An on/off setting of a Toniebox."""
+
+    entity_description: BoxSwitchDescription
+
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        tb_id: str,
+        description: BoxSwitchDescription,
+    ) -> None:
+        """Initialize the switch."""
         super().__init__(coordinator, hh_id, tb_id)
-        self._attr_unique_id = f"tb_{tb_id}_skipping"
-        self._attr_translation_key = "skipping"
+        self.entity_description = description
+        self._attr_unique_id = f"tb_{tb_id}_{description.key}"
 
     @property
+    @override
     def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        # API default: enabled
-        val = self._tb.get("skipping_enabled")
-        return val if val is not None else True
+        """Return the setting; the API default is enabled."""
+        if self._optimistic is not None:
+            return self._optimistic
+        return self.entity_description.value_fn(self._tb) is not False
 
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        self._optimistic_toggle(True)
-        await self._patch({"skippingEnabled": True})
+    async def _async_set(self, enabled: bool) -> None:
+        await self._async_apply(
+            enabled,
+            self.coordinator.client.patch_toniebox(
+                self._hh_id, self._item_id, {self.entity_description.api_key: enabled}
+            ),
+        )
 
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        self._optimistic_toggle(False)
-        await self._patch({"skippingEnabled": False})
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the setting."""
+        await self._async_set(True)
 
-
-class TonieboxScrubbingSwitch(_TbSwitch):
-    """Whether tilting the box fast-forwards / rewinds."""
-    _attr_icon = "mdi:fast-forward"
-
-    def __init__(self, coordinator, hh_id, tb_id):
-        super().__init__(coordinator, hh_id, tb_id)
-        self._attr_unique_id = f"tb_{tb_id}_scrubbing"
-        self._attr_translation_key = "scrubbing"
-
-    @property
-    def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        val = self._tb.get("scrubbing_enabled")
-        return val if val is not None else True
-
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        self._optimistic_toggle(True)
-        await self._patch({"scrubbingEnabled": True})
-
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        self._optimistic_toggle(False)
-        await self._patch({"scrubbingEnabled": False})
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable the setting."""
+        await self._async_set(False)
 
 
-class TonieboxOfflineModeSwitch(_TbSwitch):
-    """Whether the box is running in offline mode (no cloud contact)."""
-    _attr_icon = "mdi:cloud-off-outline"
+class TonieboxOfflineModeSwitch(BoxEntity, SwitchEntity):
+    """Whether the box is running in offline mode (no cloud contact).
 
-    def __init__(self, coordinator, hh_id, tb_id):
+    offlineMode is read-only in the API, so the switch only displays it.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "offline_mode"
+
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, tb_id: str
+    ) -> None:
+        """Initialize the switch."""
         super().__init__(coordinator, hh_id, tb_id)
         self._attr_unique_id = f"tb_{tb_id}_offline_mode"
-        self._attr_translation_key = "offline_mode"
 
     @property
+    @override
     def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
+        """Return True while the box is in offline mode."""
         return self._tb.get("offline_mode", False)
 
-    # offlineMode is read-only in the API — switch is display-only
-    async def async_turn_on(self, **kw):
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Explain that the mode can only be changed on the box."""
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="offline_mode_read_only"
         )
 
-    async def async_turn_off(self, **kw):
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Explain that the mode can only be changed on the box."""
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="offline_mode_read_only"
         )
 
 
-class TonieboxAccelerometerSwitch(_TbSwitch):
-    """Tilting & tapping enabled (older boxes without tngSettings only)."""
-    _attr_icon = "mdi:axis-arrow"
+class BedtimeScheduleSwitch(BoxEntity, OptimisticEntity[bool], SwitchEntity):
+    """Enables or disables a bedtime schedule."""
 
-    def __init__(self, coordinator, hh_id, tb_id):
+    _attr_translation_key = "bedtime_schedule"
+
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        tb_id: str,
+        schedule: JsonObject,
+    ) -> None:
+        """Initialize the switch."""
         super().__init__(coordinator, hh_id, tb_id)
-        self._attr_unique_id = f"tb_{tb_id}_accelerometer"
-        self._attr_translation_key = "accelerometer"
+        self._schedule_id: str = schedule["id"]
+        self._initial_name: str = schedule.get("name") or schedule["id"]
+        self._attr_unique_id = f"tb_{tb_id}_bedtime_schedule_{schedule['id']}"
 
     @property
+    def _schedule(self) -> JsonObject | None:
+        """The schedule, None once it was deleted."""
+        return next(
+            (
+                schedule
+                for schedule in self._tb.get("bedtime_schedules", [])
+                if schedule.get("id") == self._schedule_id
+            ),
+            None,
+        )
+
+    @property
+    @override
+    def name(self) -> str:
+        """Follow renames made in the tonies app."""
+        return (self._schedule or {}).get("name") or self._initial_name
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return True while the schedule exists."""
+        return super().available and self._schedule is not None
+
+    @property
+    @override
     def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        val = self._tb.get("accelerometer_enabled")
-        return val if val is not None else True
+        """Return True if the schedule is enabled."""
+        if self._optimistic is not None:
+            return self._optimistic
+        return bool((self._schedule or {}).get("enabled"))
 
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        self._optimistic_toggle(True)
-        await self._patch({"accelerometerEnabled": True})
+    async def _async_set(self, enabled: bool) -> None:
+        await self._async_apply(
+            enabled,
+            self.coordinator.client.patch_bedtime_schedule(
+                self._hh_id, self._item_id, self._schedule_id, {"enabled": enabled}
+            ),
+        )
 
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        self._optimistic_toggle(False)
-        await self._patch({"accelerometerEnabled": False})
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the schedule."""
+        await self._async_set(True)
+
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable the schedule."""
+        await self._async_set(False)
 
 
 # ── Creative Tonie switches ───────────────────────────────────────────────────
 
-class _TonieSwitch(TonieboxEntity, SwitchEntity):
-    _attr_has_entity_name = True
 
-    def __init__(self, coordinator, hh_id: str, t_id: str) -> None:
-        super().__init__(coordinator)
-        self._hh_id = hh_id
-        self._t_id = t_id
-        self._optimistic_state: bool | None = None
+class CreativeTonieSwitch(CreativeTonieEntity, OptimisticEntity[bool], SwitchEntity):
+    """An on/off setting of a Creative Tonie."""
+
+    entity_description: CreativeTonieSwitchDescription
+
+    def __init__(
+        self,
+        coordinator: TonieboxDataUpdateCoordinator,
+        hh_id: str,
+        t_id: str,
+        description: CreativeTonieSwitchDescription,
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, hh_id, t_id)
+        self.entity_description = description
+        self._attr_unique_id = f"ct_{t_id}_{description.key}"
 
     @property
-    def _tonie(self) -> dict:
-        return (
-            self.coordinator.data
-            .get("households", {}).get(self._hh_id, {})
-            .get("creativetonies", {}).get(self._t_id, {})
+    @override
+    def is_on(self) -> bool:
+        """Return the setting."""
+        if self._optimistic is not None:
+            return self._optimistic
+        return bool(self.entity_description.value_fn(self._tonie))
+
+    async def _async_set(self, enabled: bool) -> None:
+        await self._async_apply(
+            enabled,
+            self.coordinator.client.patch_creative_tonie(
+                self._hh_id, self._item_id, {self.entity_description.key: enabled}
+            ),
         )
 
-    @property
-    def device_info(self) -> dict:
-        return creative_tonie_device_info(self.coordinator, self._hh_id, self._t_id)
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Enable the setting."""
+        await self._async_set(True)
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self._optimistic_state = None
-        super()._handle_coordinator_update()
-
-    async def _patch(self, payload: dict) -> None:
-        try:
-            await self.coordinator.client.patch_creative_tonie(
-                self._hh_id, self._t_id, payload
-            )
-        except Exception:
-            # Don't keep showing a state the cloud never accepted.
-            self._optimistic_state = None
-            self.async_write_ha_state()
-            raise
-        await self.coordinator.async_request_refresh()
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disable the setting."""
+        await self._async_set(False)
 
 
-class ToniePrivateSwitch(_TonieSwitch):
-    _attr_icon = "mdi:lock"
-
-    def __init__(self, coordinator, hh_id, t_id):
-        super().__init__(coordinator, hh_id, t_id)
-        self._attr_unique_id = f"ct_{t_id}_private"
-        self._attr_translation_key = "private"
-
-    @property
-    def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        return self._tonie.get("private", False)
-
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        self._optimistic_state = True
-        self.async_write_ha_state()
-        await self._patch({"private": True})
-
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        self._optimistic_state = False
-        self.async_write_ha_state()
-        await self._patch({"private": False})
-
-
-class TonieLiveSwitch(_TonieSwitch):
-    _attr_icon = "mdi:broadcast"
-
-    def __init__(self, coordinator, hh_id, t_id):
-        super().__init__(coordinator, hh_id, t_id)
-        self._attr_unique_id = f"ct_{t_id}_live"
-        self._attr_translation_key = "live"
-
-    @property
-    def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        return self._tonie.get("live", False)
-
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        self._optimistic_state = True
-        self.async_write_ha_state()
-        await self._patch({"live": True})
-
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        self._optimistic_state = False
-        self.async_write_ha_state()
-        await self._patch({"live": False})
-
-
-class TonieShuffleOnSwapSwitch(_TonieSwitch):
-    """Auto-shuffle this Tonie's chapters when a *different* Tonie replaces it on a box.
+class TonieShuffleOnSwapSwitch(CreativeTonieEntity, SwitchEntity):
+    """Shuffle this Tonie's chapters when a *different* Tonie replaces it on a box.
 
     Local-only: unlike the Private/Live switches this has no counterpart in the
     Tonie Cloud. The state is persisted in the integration's local Store and the
-    swap detection/shuffle happens in the coordinator (see __init__.py).
+    swap detection/shuffle happens in the coordinator.
     """
-    _attr_icon = "mdi:shuffle-variant"
 
-    def __init__(self, coordinator, hh_id, t_id):
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "shuffle_on_swap"
+
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, t_id: str
+    ) -> None:
+        """Initialize the switch."""
         super().__init__(coordinator, hh_id, t_id)
         self._attr_unique_id = f"ct_{t_id}_shuffle_on_swap"
-        self._attr_translation_key = "shuffle_on_swap"
 
     @property
+    @override
     def is_on(self) -> bool:
-        return self.coordinator.is_shuffle_enabled(self._t_id)
+        """Return True if the Tonie is shuffled after a swap."""
+        return self.coordinator.is_shuffle_enabled(self._item_id)
 
-    @cloud_action
-    async def async_turn_on(self, **kw):
-        await self.coordinator.async_set_shuffle_enabled(self._t_id, True)
+    async def _async_set(self, enabled: bool) -> None:
+        await self.coordinator.async_set_shuffle_enabled(self._item_id, enabled)
         self.async_write_ha_state()
 
-    @cloud_action
-    async def async_turn_off(self, **kw):
-        await self.coordinator.async_set_shuffle_enabled(self._t_id, False)
-        self.async_write_ha_state()
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Shuffle the Tonie after a swap from now on."""
+        await self._async_set(True)
+
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Stop shuffling the Tonie after a swap."""
+        await self._async_set(False)
 
 
-class BedtimeScheduleSwitch(_TbSwitch):
-    _attr_icon = "mdi:alarm"
+# ── Content Tonie and disc switches ───────────────────────────────────────────
 
-    def __init__(self, coordinator, hh_id, tb_id, schedule) -> None:
-        super().__init__(coordinator, hh_id, tb_id)
-        self._schedule_id = schedule["id"]
-        self._initial_name = schedule.get("name") or schedule["id"]
-        self._attr_unique_id = f"tb_{tb_id}_bedtime_schedule_{schedule['id']}"
+
+class ContentTonieLockSwitch(ContentTonieEntity, OptimisticEntity[bool], SwitchEntity):
+    """Lock/unlock this Content Tonie to the current household."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "lock_household"
+
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, ct_id: str
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, hh_id, ct_id)
+        # Kept as it is: a new unique id would orphan the existing entities.
+        # pylint: disable-next=home-assistant-entity-unique-id-redundant-platform
+        self._attr_unique_id = f"content_{ct_id}_lock_switch"
 
     @property
-    def _schedule(self) -> dict | None:
-        return next((s for s in self._tb.get("bedtime_schedules", []) if s.get("id") == self._schedule_id), None)
-
-    @property
-    def name(self) -> str:
-        # Follow renames made in the tonies app.
-        return (self._schedule or {}).get("name") or self._initial_name
-
-    @property
-    def available(self) -> bool:
-        return super().available and self._schedule is not None
-
-    @property
+    @override
     def is_on(self) -> bool:
-        if self._optimistic_state is not None:
-            return self._optimistic_state
-        return bool((self._schedule or {}).get("enabled"))
+        """Return True if the Tonie is locked."""
+        if self._optimistic is not None:
+            return self._optimistic
+        return self._tonie.get("locked", False)
 
-    async def _set(self, enabled: bool) -> None:
-        self._optimistic_toggle(enabled)
-        try:
-            await self.coordinator.client.patch_bedtime_schedule(
-                self._hh_id, self._tb_id, self._schedule_id, {"enabled": enabled}
-            )
-        except Exception:
-            # Don't keep showing a state the cloud never accepted.
-            self._optimistic_toggle(None)
-            raise
-        await self.coordinator.async_request_refresh()
+    async def _async_lock(self, lock: bool) -> None:
+        await self._async_apply(
+            lock,
+            self.coordinator.client.patch_content_tonie(
+                self._hh_id, self._item_id, {"lock": lock}
+            ),
+        )
 
-    @cloud_action
-    async def async_turn_on(self, **kwargs) -> None:
-        await self._set(True)
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Lock the Tonie."""
+        await self._async_lock(True)
 
-    @cloud_action
-    async def async_turn_off(self, **kwargs) -> None:
-        await self._set(False)
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Unlock the Tonie."""
+        await self._async_lock(False)
+
+
+class DiscLockSwitch(DiscEntity, OptimisticEntity[bool], SwitchEntity):
+    """Lock/unlock this Content Disc to the current household."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "lock_household"
+
+    def __init__(
+        self, coordinator: TonieboxDataUpdateCoordinator, hh_id: str, disc_id: str
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator, hh_id, disc_id)
+        # Kept as it is: a new unique id would orphan the existing entities.
+        # pylint: disable-next=home-assistant-entity-unique-id-redundant-platform
+        self._attr_unique_id = f"disc_{disc_id}_lock_switch"
+
+    @property
+    @override
+    def is_on(self) -> bool:
+        """Return True if the disc is locked."""
+        if self._optimistic is not None:
+            return self._optimistic
+        return self._tonie.get("locked", False)
+
+    async def _async_lock(self, lock: bool) -> None:
+        await self._async_apply(
+            lock,
+            self.coordinator.client.patch_disc(
+                self._hh_id, self._item_id, {"lock": lock}
+            ),
+        )
+
+    @override
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Lock the disc."""
+        await self._async_lock(True)
+
+    @override
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Unlock the disc."""
+        await self._async_lock(False)

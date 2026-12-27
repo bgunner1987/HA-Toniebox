@@ -1,7 +1,9 @@
 """Constants for the Toniebox integration."""
 
+from .models import Toniebox
 
-def is_tng_box(box: dict) -> bool:
+
+def is_tng_box(box: Toniebox) -> bool:
     """Whether a Toniebox dict supports TNG-generation features (ICI/live control).
 
     The cloud's "generation" field only documents "classic", "rosered", "tng"
@@ -43,6 +45,20 @@ SERVICE_CLEAR_CHAPTERS = "clear_chapters"
 SERVICE_SORT_CHAPTERS = "sort_chapters"
 SERVICE_MOVE_CHAPTER = "move_chapter"
 
+# Languages of Tonieboxes and multi-language Content Tonies
+BOX_LANGUAGES = ["de", "en", "en-us", "fr"]
+
+# Days of a bedtime schedule as the API names them, in datetime.weekday() order
+WEEKDAYS = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+]
+
 # Sort modes
 SORT_BY_TITLE = "title"
 SORT_BY_FILENAME = "filename"
@@ -77,12 +93,12 @@ ICI_TOPIC_BEDTIME = "app-reply/bedtime-state"
 
 # ── ICI app-control commands (published by us / the official app) ──────────────
 # Commands are published to: external/toniebox/{MAC}/app-control/{ICI_CMD_*}
-ICI_CMD_PLAYBACK = "playback"      # {"action": "start"|"pause"|"setPosition", ...}
-ICI_CMD_VOLUME = "volume"          # {"level": N}
-ICI_CMD_SLEEP_TIMER = "stl"        # {"state": "on"|"off", "duration": <seconds>}
+ICI_CMD_PLAYBACK = "playback"  # {"action": "start"|"pause"|"setPosition", ...}
+ICI_CMD_VOLUME = "volume"  # {"level": N}
+ICI_CMD_SLEEP_TIMER = "stl"  # {"state": "on"|"off", "duration": <seconds>}
 # Put the box to sleep NOW (it goes offline). The app sends stl(duration=300)
 # then sleep({}).
-ICI_CMD_SLEEP_NOW = "sleep"        # {}
+ICI_CMD_SLEEP_NOW = "sleep"  # {}
 
 # Toniebox volume "level" scale used by app-control/volume. Observed mapping
 # (level -> hardware %): 1->5, 6->40, 7->50, 8->60. Extrapolated max for 100%.

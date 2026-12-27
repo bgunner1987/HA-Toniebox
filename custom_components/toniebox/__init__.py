@@ -1,29 +1,27 @@
 """The Toniebox integration — full API v2 with ICI real-time push."""
 
-from __future__ import annotations
-
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CONF_PASSWORD, CONF_USERNAME, DOMAIN
+from .const import DOMAIN
 from .coordinator import TonieboxConfigEntry, TonieboxDataUpdateCoordinator
+from .device_info import async_update_devices
 from .services import async_setup_services
 from .tonie_client import TonieCloudAPIError, TonieCloudAuthError, TonieCloudClient
 
 PLATFORMS: list[Platform] = [
-    Platform.SENSOR,
-    Platform.BUTTON,
-    Platform.SELECT,
-    Platform.SWITCH,
     Platform.BINARY_SENSOR,
-    Platform.NUMBER,
+    Platform.BUTTON,
     Platform.IMAGE,
     Platform.MEDIA_PLAYER,
+    Platform.NUMBER,
+    Platform.SELECT,
+    Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -35,7 +33,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: TonieboxConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: TonieboxConfigEntry) -> None:
     """Set up Toniebox from a config entry."""
     client = TonieCloudClient(
         entry.data[CONF_USERNAME],
@@ -66,45 +64,50 @@ async def async_setup_entry(hass: HomeAssistant, entry: TonieboxConfigEntry) -> 
 
     # Load persisted "shuffle on swap" switch states before platforms are set up.
     await coordinator.async_load_shuffle()
-
-    # Start ICI real-time connection for TNG boxes
-    await coordinator.async_start_ici()
-    entry.async_on_unload(coordinator.async_stop_ici)
-
     entry.runtime_data = coordinator
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Remove devices of Tonies / Tonieboxes that are no longer part of the
-    # household (instead of leaving them behind as "unavailable"). Runs once
-    # now and after every successful cloud poll.
-    coordinator.async_remove_stale_devices()
-    entry.async_on_unload(
-        coordinator.async_add_listener(coordinator.async_remove_stale_devices)
-    )
-    return True
+    synced_poll = 0
+
+    @callback
+    def _async_sync_devices() -> None:
+        """Add new devices and remove those that left, once per cloud poll."""
+        nonlocal synced_poll
+        if synced_poll == coordinator.poll_count:
+            return
+        synced_poll = coordinator.poll_count
+        async_update_devices(coordinator)
+        coordinator.async_remove_stale_devices()
+
+    # Before the platforms, which link to these devices and add the entities of
+    # new items in listeners of their own.
+    _async_sync_devices()
+    entry.async_on_unload(coordinator.async_add_listener(_async_sync_devices))
+
+    # Start the real-time connection for TNG boxes
+    entry.async_on_unload(coordinator.async_stop_ici)
+    await coordinator.async_start_ici()
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 
 async def async_remove_config_entry_device(
-    hass: HomeAssistant, entry: TonieboxConfigEntry, device_entry: dr.DeviceEntry
+    hass: HomeAssistant, entry: TonieboxConfigEntry, device_entry: dr.AnyDeviceEntry
 ) -> bool:
     """Allow manual removal of a device that is no longer in the Tonie Cloud.
 
     Devices that still exist in the household are refused, because they would
     be re-created on the next poll anyway.
     """
-    coordinator = entry.runtime_data
-    if not coordinator.data:
-        return True
-    active = coordinator.active_device_identifiers()
+    active = entry.runtime_data.active_device_identifiers()
     return not any(
         domain == DOMAIN and ident in active
         for domain, ident in device_entry.identifiers
     )
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: TonieboxConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: TonieboxConfigEntry) -> None:
     """Unload a config entry.
 
     ICI is stopped by the async_on_unload callback registered during setup.
     """
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)

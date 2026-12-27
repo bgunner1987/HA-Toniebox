@@ -24,7 +24,7 @@ from custom_components.toniebox.tonie_client import (
 
 from .conftest import HH_ID, TB_TNG
 
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
@@ -121,7 +121,7 @@ async def test_outage_logged_once_and_entities_unavailable(
     freezer: FrozenDateTimeFactory,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A cloud outage: one error, entities unavailable, one recovery message."""
+    """A cloud outage: one message, entities unavailable, one recovery message."""
     assert hass.states.get(TB_ENTITY).state == "2.5.0"
     households = mock_client.get_households.side_effect
     calls_before = mock_client.get_me.await_count
@@ -135,12 +135,11 @@ async def test_outage_logged_once_and_entities_unavailable(
         await _poll(hass, freezer)
 
     assert hass.states.get(TB_ENTITY).state == STATE_UNAVAILABLE
-    errors = _own(caplog, logging.ERROR)
-    assert len(errors) == 1
-    assert errors[0].getMessage() == (
-        "Error fetching toniebox data: The Tonie Cloud cannot be reached: "
-        "ClientResponseError: 503, message='Service Unavailable', url=None"
-    ) or "The Tonie Cloud cannot be reached: ClientResponseError: 503" in errors[0].getMessage()
+    # Home Assistant logs an outage of the other side at info level.
+    assert not _own(caplog, logging.WARNING)
+    outages = [r.getMessage() for r in caplog.records if "cannot be reached" in r.getMessage()]
+    assert len(outages) == 1
+    assert "The Tonie Cloud cannot be reached: ClientResponseError: 503" in outages[0]
     assert "Could not fetch households" not in caplog.text
     # The household list is asked first, so an outage costs one request.
     assert mock_client.get_me.await_count == calls_before
@@ -179,6 +178,7 @@ async def test_ici_push_does_not_mask_outage(
     coordinator = init_integration.runtime_data
     mock_client.get_households.side_effect = TonieCloudConnectionError("HTTP 503")
     caplog.clear()
+    caplog.set_level(logging.INFO)
     await _poll(hass, freezer)
     coordinator._on_ici_message(MAC := "AA:BB:CC:DD:EE:FF", "metrics/battery", {"percent": 50})
     await hass.async_block_till_done()
@@ -186,7 +186,7 @@ async def test_ici_push_does_not_mask_outage(
     assert not coordinator.last_update_success
     assert hass.states.get("sensor.kinderzimmer_current_battery").state == STATE_UNAVAILABLE
     await _poll(hass, freezer)
-    assert len(_own(caplog, logging.ERROR)) == 1
+    assert caplog.text.count("The Tonie Cloud cannot be reached") == 1
 
 
 async def test_remove_config_entry_device(
